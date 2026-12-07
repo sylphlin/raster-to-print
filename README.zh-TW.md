@@ -135,7 +135,7 @@ agy plugin install https://github.com/sylphlin/raster-to-print
 
 - **簡潔指令**：
   ```text
-  /raster-to-print @poster_highres.png
+  /raster-to-print 原圖: @poster_highres.png, 出血: 3mm, 輸出: SVG + CMYK PDF/X-1a
   ```
 - **自然語言 Prompt**：
   ```text
@@ -146,7 +146,7 @@ agy plugin install https://github.com/sylphlin/raster-to-print
 
 - **簡潔指令**：
   ```text
-  /raster-to-print @poster_highres.png（僅輸出 SVG）
+  /raster-to-print 原圖: @poster_highres.png, 輸出: SVG
   ```
 - **自然語言 Prompt**：
   ```text

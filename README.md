@@ -133,9 +133,9 @@ Operate **`raster-to-print`** directly through natural language prompts or `/ras
 
 ### Scenario 1: Standard Commercial Print Conversion (All Defaults)
 
-- **Concise Prompt**:
+- **Concise Command**:
   ```text
-  /raster-to-print @poster_highres.png
+  /raster-to-print Source: @poster_highres.png, Bleed: 3mm, Output: SVG + CMYK PDF/X-1a
   ```
 - **Natural Language Prompt**:
   ```text
@@ -144,9 +144,9 @@ Operate **`raster-to-print`** directly through natural language prompts or `/ras
 
 ### Scenario 2: Outlined Print SVG Only (For Illustrator Editing)
 
-- **Concise Prompt**:
+- **Concise Command**:
   ```text
-  /raster-to-print @poster_highres.png (SVG only)
+  /raster-to-print Source: @poster_highres.png, Output: SVG
   ```
 - **Natural Language Prompt**:
   ```text
