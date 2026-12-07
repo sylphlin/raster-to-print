@@ -8,6 +8,7 @@ import glob
 import html
 import os
 import re
+import urllib.request
 import uharfbuzz as hb
 from fontTools.pens.svgPathPen import SVGPathPen
 from fontTools.pens.transformPen import TransformPen
@@ -72,10 +73,17 @@ PREFERRED_LATIN_BOLD_PATTERNS = [
 ]
 
 
+FONT_CACHE_DIR = os.path.expanduser("~/.cache/raster-to-print/fonts")
+NOTO_CJK_FALLBACK_URLS = {
+    "NotoSansCJKsc-Regular.otf": "https://github.com/notofonts/noto-cjk/raw/main/Sans/OTF/SimplifiedChinese/NotoSansCJKsc-Regular.otf",
+    "NotoSansCJKsc-Bold.otf": "https://github.com/notofonts/noto-cjk/raw/main/Sans/OTF/SimplifiedChinese/NotoSansCJKsc-Bold.otf",
+}
+
+
 def collect_font_files() -> list[str]:
     """Collect all TTF/OTF/TTC font files across standard Linux and macOS font dirs once."""
     candidates: list[str] = []
-    for root in DEFAULT_FONT_SEARCH_DIRS:
+    for root in [*DEFAULT_FONT_SEARCH_DIRS, FONT_CACHE_DIR]:
         if not os.path.isdir(root):
             continue
         for ext in ("*.ttf", "*.otf", "*.ttc"):
@@ -83,7 +91,38 @@ def collect_font_files() -> list[str]:
     return candidates
 
 
-def find_system_font(candidates: list[str], patterns: list[str]) -> str | None:
+def font_supports_cjk(path: str) -> bool:
+    """Verify the font cmap actually contains CJK ideographs (e.g. U+4E2D) to avoid tofu."""
+    try:
+        tt = TTFont(path, fontNumber=0, lazy=True)
+        cmap = tt.getBestCmap() or {}
+        tt.close()
+        return 0x4E2D in cmap
+    except Exception:
+        return False
+
+
+def ensure_cached_noto_cjk() -> tuple[str | None, str | None]:
+    """Download open-source Noto Sans CJK (Regular/Bold) into local cache if no CJK font exists."""
+    os.makedirs(FONT_CACHE_DIR, exist_ok=True)
+    paths: list[str | None] = []
+    for fname, url in NOTO_CJK_FALLBACK_URLS.items():
+        dest = os.path.join(FONT_CACHE_DIR, fname)
+        if not os.path.exists(dest):
+            try:
+                print(f"[Font Fallback] Downloading {fname} to {FONT_CACHE_DIR}...")
+                urllib.request.urlretrieve(url, dest)
+            except Exception as exc:
+                print(f"[Font Fallback] Could not download {fname}: {exc}")
+                paths.append(None)
+                continue
+        paths.append(dest if font_supports_cjk(dest) else None)
+    return paths[0], paths[1] or paths[0]
+
+
+def find_system_font(
+    candidates: list[str], patterns: list[str], require_cjk: bool = False
+) -> str | None:
     """Find the first matching non-italic font file from pre-scanned candidates."""
     for pat in patterns:
         pat_low = pat.lower()
@@ -92,7 +131,13 @@ def find_system_font(candidates: list[str], patterns: list[str]) -> str | None:
             if "italic" in name_low or "oblique" in name_low:
                 continue
             if name_low.startswith(pat_low):
+                if not require_cjk or font_supports_cjk(path):
+                    return path
+    if require_cjk:
+        for path in candidates:
+            if font_supports_cjk(path):
                 return path
+        return None
     return candidates[0] if candidates else None
 
 
@@ -321,12 +366,17 @@ def main() -> None:
     args = parser.parse_args()
 
     candidates = [] if (args.cjk_font and args.latin_font) else collect_font_files()
-    cjk_reg = args.cjk_font or find_system_font(candidates, PREFERRED_CJK_PATTERNS)
-    cjk_bold = args.cjk_font or find_system_font(candidates, PREFERRED_CJK_BOLD_PATTERNS) or cjk_reg
+    cjk_reg = args.cjk_font or find_system_font(candidates, PREFERRED_CJK_PATTERNS, require_cjk=True)
+    cjk_bold = args.cjk_font or find_system_font(candidates, PREFERRED_CJK_BOLD_PATTERNS, require_cjk=True) or cjk_reg
+    if not cjk_reg:
+        cjk_reg, cjk_bold = ensure_cached_noto_cjk()
     latin_reg = args.latin_font or find_system_font(candidates, PREFERRED_LATIN_PATTERNS) or cjk_reg
     latin_bold = args.latin_font or find_system_font(candidates, PREFERRED_LATIN_BOLD_PATTERNS) or latin_reg
     if not cjk_reg:
-        raise SystemExit("No system font found. Pass --cjk-font /path/to/font.ttf")
+        raise SystemExit(
+            "No CJK font found and auto-download failed. "
+            "Install fonts-noto-cjk (Linux) or pass --cjk-font /path/to/font.ttf"
+        )
 
     print(f"Using CJK regular: {cjk_reg} | bold: {cjk_bold}")
     print(f"Using Latin regular: {latin_reg} | bold: {latin_bold}")
