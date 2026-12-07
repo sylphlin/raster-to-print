@@ -117,7 +117,7 @@ def find_icc_profile(explicit: str | None, region: str) -> str | None:
 
 
 def parse_svg_mm(svg_path: str) -> tuple[float, float]:
-    with open(svg_path, "r", encoding="utf-8") as f:
+    with open(svg_path, encoding="utf-8") as f:
         head = f.read(4096)
     w_m = re.search(r'<svg[^>]*\bwidth="([0-9.]+)mm"', head)
     h_m = re.search(r'<svg[^>]*\bheight="([0-9.]+)mm"', head)

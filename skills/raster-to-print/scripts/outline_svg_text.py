@@ -72,14 +72,19 @@ PREFERRED_LATIN_BOLD_PATTERNS = [
 ]
 
 
-def find_system_font(patterns: list[str]) -> str | None:
-    """Find the first matching TTF/OTF/TTC font file on Linux or macOS."""
+def collect_font_files() -> list[str]:
+    """Collect all TTF/OTF/TTC font files across standard Linux and macOS font dirs once."""
     candidates: list[str] = []
     for root in DEFAULT_FONT_SEARCH_DIRS:
         if not os.path.isdir(root):
             continue
         for ext in ("*.ttf", "*.otf", "*.ttc"):
             candidates.extend(glob.glob(os.path.join(root, "**", ext), recursive=True))
+    return candidates
+
+
+def find_system_font(candidates: list[str], patterns: list[str]) -> str | None:
+    """Find the first matching non-italic font file from pre-scanned candidates."""
     for pat in patterns:
         pat_low = pat.lower()
         for path in candidates:
@@ -194,7 +199,7 @@ def shape_and_draw(
         infos = buf.glyph_infos
         positions = buf.glyph_positions
         glyphs: list[tuple[int, float, float]] = []
-        for info, pos in zip(infos, positions):
+        for info, pos in zip(infos, positions, strict=True):
             adv = pos.x_advance * scale + letter_spacing
             glyphs.append((info.codepoint, total_width + pos.x_offset * scale, pos.y_offset * scale))
             total_width += adv
@@ -247,7 +252,7 @@ def outline_svg(
     latin_bold: str,
 ) -> None:
     """Replace all <text> tags in input_svg with pure vector <path> outlines."""
-    with open(input_svg, "r", encoding="utf-8") as f:
+    with open(input_svg, encoding="utf-8") as f:
         svg = f.read()
 
     loader = FontLoader(cjk_reg, cjk_bold, latin_reg, latin_bold)
@@ -315,10 +320,11 @@ def main() -> None:
     parser.add_argument("--latin-font", default=None, help="Path to Latin TTF/OTF/TTC font file")
     args = parser.parse_args()
 
-    cjk_reg = args.cjk_font or find_system_font(PREFERRED_CJK_PATTERNS)
-    cjk_bold = args.cjk_font or find_system_font(PREFERRED_CJK_BOLD_PATTERNS) or cjk_reg
-    latin_reg = args.latin_font or find_system_font(PREFERRED_LATIN_PATTERNS) or cjk_reg
-    latin_bold = args.latin_font or find_system_font(PREFERRED_LATIN_BOLD_PATTERNS) or latin_reg
+    candidates = [] if (args.cjk_font and args.latin_font) else collect_font_files()
+    cjk_reg = args.cjk_font or find_system_font(candidates, PREFERRED_CJK_PATTERNS)
+    cjk_bold = args.cjk_font or find_system_font(candidates, PREFERRED_CJK_BOLD_PATTERNS) or cjk_reg
+    latin_reg = args.latin_font or find_system_font(candidates, PREFERRED_LATIN_PATTERNS) or cjk_reg
+    latin_bold = args.latin_font or find_system_font(candidates, PREFERRED_LATIN_BOLD_PATTERNS) or latin_reg
     if not cjk_reg:
         raise SystemExit("No system font found. Pass --cjk-font /path/to/font.ttf")
 

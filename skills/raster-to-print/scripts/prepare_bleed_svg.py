@@ -65,7 +65,7 @@ def add_bleed_and_marks(
     dpi: float,
 ) -> None:
     """Expand canvas for bleed, extend background rects, and add optional crop marks."""
-    with open(input_svg, "r", encoding="utf-8") as f:
+    with open(input_svg, encoding="utf-8") as f:
         svg = f.read()
 
     vb_match = re.search(r'viewBox="([^"]+)"', svg)

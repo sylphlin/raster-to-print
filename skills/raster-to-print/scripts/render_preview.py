@@ -12,7 +12,7 @@ def main() -> None:
     parser.add_argument("--width", type=int, default=1200, help="Target preview width in px (default: 1200)")
     args = parser.parse_args()
 
-    with open(args.input_svg, "r", encoding="utf-8") as f:
+    with open(args.input_svg, encoding="utf-8") as f:
         svg_str = f.read()
 
     vb_m = re.search(r'viewBox="([^"]+)"', svg_str)
