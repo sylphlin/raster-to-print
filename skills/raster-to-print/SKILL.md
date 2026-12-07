@@ -87,14 +87,14 @@ python3 ~/.gemini/config/plugins/raster-to-print/skills/raster-to-print/scripts/
 
 ### Step 7: Export Print-Ready CMYK PDF/X-1a (Optional, Requires Ghostscript)
 
-Convert the bleed SVG to a **CMYK PDF/X-1a** file with `TrimBox` and `BleedBox` metadata (defaults to Asia `Japan Color 2001 Coated` ICC profile; override with `--icc-profile`):
+Convert the bleed SVG to a **CMYK PDF/X-1a** file with `TrimBox` and `BleedBox` metadata. By default (`--region auto`), `export_cmyk_pdf.py` selects the regional ICC profile using OS locale first (so traveling users keep their home print standard) and warns if locale and timezone conflict; pass `--region asia|eu|na` or `--icc-profile` to override:
 
 ```bash
 uv run --with pikepdf \
   python3 ~/.gemini/config/plugins/raster-to-print/skills/raster-to-print/scripts/export_cmyk_pdf.py \
   /path/to/output_print_bleed.svg \
   /path/to/output_print_cmyk.pdf \
-  --bleed-mm 3 --crop-marks
+  --bleed-mm 3 --crop-marks --region auto
 ```
 
 ### Step 8: Render and Visually Verify

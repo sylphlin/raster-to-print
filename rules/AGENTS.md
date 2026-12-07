@@ -17,4 +17,4 @@ When you execute tasks or skills from this plugin, you MUST follow these operati
 ## 3. Zero-Font-Approximation for Logos & Default Prepress Standards
 - NEVER recreate company logos or partner marks using `<text>` or system fonts; trace them with `trace_region.py --mode vtracer` (or embed client-supplied vector files).
 - Always outline all remaining `<text>` elements with `outline_svg_text.py` (`0` `<text>` tags remaining).
-- Apply default prepress settings unless overridden by the user: `3 mm` bleed, corner crop marks enabled, Asia CMYK ICC (`JapanColor2001Coated`), `TrimBox`/`BleedBox`, and automated `preflight_check` when Ghostscript (`gs`) is available.
+- Apply default prepress settings unless overridden by the user: `3 mm` bleed, corner crop marks enabled, `--region auto` (locale-first regional ICC: Asia `JapanColor2001Coated`/`2011`, Europe `CoatedFOGRA39`/`PSOcoated_v3`, North America `GRACoL`/`SWOP`), `TrimBox`/`BleedBox`, and automated `preflight_check` when Ghostscript (`gs`) is available.

@@ -32,12 +32,58 @@ ICC_SEARCH_DIRS = [
     "/Library/ColorSync/Profiles",
 ]
 
-ASIA_ICC_PATTERNS = [
-    "JapanColor2001Coated",
-    "JapanColor2011Coated",
-    "CoatedFOGRA39",
-    "USWebCoatedSWOP",
-]
+ICC_PROFILES_BY_REGION = {
+    "asia": ["JapanColor2011Coated", "JapanColor2001Coated"],
+    "eu": ["PSOcoated_v3", "CoatedFOGRA39", "ISOCoatedv2"],
+    "na": ["GRACoL2006_Coated1v2", "GRACoL2013", "USWebCoatedSWOP"],
+}
+
+
+def detect_locale_region() -> str | None:
+    """Infer print region from OS locale (stable even when traveling)."""
+    loc = (os.environ.get("LC_ALL") or os.environ.get("LANG") or "").lower()
+    if any(k in loc for k in ("zh_", "ja_", "ko_", "vi_", "th_")):
+        return "asia"
+    if any(k in loc for k in ("de_", "fr_", "es_", "it_", "nl_", "pl_", "en_gb", "sv_", "pt_pt")):
+        return "eu"
+    if any(k in loc for k in ("en_us", "en_ca", "fr_ca", "es_mx")):
+        return "na"
+    return None
+
+
+def detect_timezone_region() -> str | None:
+    """Infer print region from system timezone (used only as fallback/conflict check)."""
+    tz = os.environ.get("TZ", "")
+    if not tz and os.path.islink("/etc/localtime"):
+        tz = os.path.realpath("/etc/localtime")
+    tz_low = tz.lower()
+    if "asia/" in tz_low:
+        return "asia"
+    if "europe/" in tz_low:
+        return "eu"
+    if "america/" in tz_low:
+        return "na"
+    return None
+
+
+def resolve_region(explicit_region: str) -> str:
+    """Select print region: explicit > locale > timezone > asia, warning on travel mismatch."""
+    if explicit_region != "auto":
+        print(f"[Region] Using explicit region: {explicit_region}")
+        return explicit_region
+
+    loc_reg = detect_locale_region()
+    tz_reg = detect_timezone_region()
+    if loc_reg and tz_reg and loc_reg != tz_reg:
+        print(
+            f"[Region Notice] Locale ({loc_reg}) differs from timezone ({tz_reg}); "
+            f"using {loc_reg}. Pass --region {tz_reg} if printing locally."
+        )
+        return loc_reg
+    selected = loc_reg or tz_reg or "asia"
+    source = "locale" if loc_reg else ("timezone" if tz_reg else "default")
+    print(f"[Region] Auto-selected {selected} (source: {source})")
+    return selected
 
 
 def find_chrome() -> str:
@@ -48,7 +94,7 @@ def find_chrome() -> str:
     raise SystemExit("Chrome/Chromium not found. Install google-chrome or chromium.")
 
 
-def find_icc_profile(explicit: str | None) -> str | None:
+def find_icc_profile(explicit: str | None, region: str) -> str | None:
     if explicit:
         return explicit if os.path.exists(explicit) else None
     files: list[str] = []
@@ -56,10 +102,17 @@ def find_icc_profile(explicit: str | None) -> str | None:
         if os.path.isdir(d):
             files.extend(glob.glob(os.path.join(d, "**", "*.icc"), recursive=True))
             files.extend(glob.glob(os.path.join(d, "**", "*.icm"), recursive=True))
-    for pat in ASIA_ICC_PATTERNS:
+    patterns = ICC_PROFILES_BY_REGION.get(region, ICC_PROFILES_BY_REGION["asia"])
+    for pat in patterns:
         for f in files:
             if pat.lower() in os.path.basename(f).lower():
                 return f
+    # Fallback across all regions if the preferred regional profile is missing locally
+    for fallback_pats in ICC_PROFILES_BY_REGION.values():
+        for pat in fallback_pats:
+            for f in files:
+                if pat.lower() in os.path.basename(f).lower():
+                    return f
     return None
 
 
@@ -162,7 +215,13 @@ def main() -> None:
     parser.add_argument("--bleed-mm", type=float, default=3.0, help="Bleed width in mm (default: 3.0)")
     parser.add_argument("--crop-marks", dest="crop_marks", action="store_true", default=True)
     parser.add_argument("--no-crop-marks", dest="crop_marks", action="store_false")
-    parser.add_argument("--icc-profile", default=None, help="Path to CMYK ICC profile (default: Asia JapanColor2001Coated)")
+    parser.add_argument(
+        "--region",
+        choices=["auto", "asia", "eu", "na"],
+        default="auto",
+        help="Print standard region: auto (locale-first), asia, eu, or na",
+    )
+    parser.add_argument("--icc-profile", default=None, help="Explicit path to CMYK ICC profile")
     args = parser.parse_args()
 
     gs = shutil.which("gs")
@@ -173,7 +232,8 @@ def main() -> None:
             "Install on Ubuntu/Debian: sudo apt-get install -y ghostscript icc-profiles"
         )
 
-    icc = find_icc_profile(args.icc_profile)
+    region = resolve_region(args.region)
+    icc = find_icc_profile(args.icc_profile, region)
     if not icc:
         raise SystemExit(
             "No CMYK ICC profile found (e.g. JapanColor2001Coated.icc).\n"
