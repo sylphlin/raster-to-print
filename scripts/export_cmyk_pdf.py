@@ -1,0 +1,217 @@
+"""Export an outlined SVG (with bleed) to a print-ready CMYK PDF/X-1a file.
+
+Cross-platform (Linux & macOS):
+1. Renders SVG -> vector RGB PDF via headless Chrome/Chromium.
+2. Converts RGB PDF -> CMYK PDF/X-1a via Ghostscript (gs) with a CMYK ICC profile.
+3. Writes exact TrimBox and BleedBox metadata via pikepdf.
+"""
+
+import argparse
+import glob
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import pikepdf
+
+PT_PER_MM = 72.0 / 25.4
+
+CHROME_CANDIDATES = [
+    "google-chrome",
+    "chromium",
+    "chromium-browser",
+    "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+]
+
+ICC_SEARCH_DIRS = [
+    "/usr/share/color/icc",
+    "/usr/local/share/color/icc",
+    os.path.expanduser("~/.local/share/icc"),
+    "/System/Library/ColorSync/Profiles",
+    "/Library/ColorSync/Profiles",
+]
+
+ASIA_ICC_PATTERNS = [
+    "JapanColor2001Coated",
+    "JapanColor2011Coated",
+    "CoatedFOGRA39",
+    "USWebCoatedSWOP",
+]
+
+
+def find_chrome() -> str:
+    for c in CHROME_CANDIDATES:
+        found = shutil.which(c) or (c if os.path.exists(c) else None)
+        if found:
+            return found
+    raise SystemExit("Chrome/Chromium not found. Install google-chrome or chromium.")
+
+
+def find_icc_profile(explicit: str | None) -> str | None:
+    if explicit:
+        return explicit if os.path.exists(explicit) else None
+    files: list[str] = []
+    for d in ICC_SEARCH_DIRS:
+        if os.path.isdir(d):
+            files.extend(glob.glob(os.path.join(d, "**", "*.icc"), recursive=True))
+            files.extend(glob.glob(os.path.join(d, "**", "*.icm"), recursive=True))
+    for pat in ASIA_ICC_PATTERNS:
+        for f in files:
+            if pat.lower() in os.path.basename(f).lower():
+                return f
+    return None
+
+
+def parse_svg_mm(svg_path: str) -> tuple[float, float]:
+    with open(svg_path, "r", encoding="utf-8") as f:
+        head = f.read(4096)
+    w_m = re.search(r'<svg[^>]*\bwidth="([0-9.]+)mm"', head)
+    h_m = re.search(r'<svg[^>]*\bheight="([0-9.]+)mm"', head)
+    if not w_m or not h_m:
+        raise SystemExit("SVG root must specify width and height in mm (run prepare_bleed_svg.py first).")
+    return float(w_m.group(1)), float(h_m.group(1))
+
+
+def svg_to_rgb_pdf(svg_path: str, rgb_pdf: str, w_mm: float, h_mm: float) -> None:
+    chrome = find_chrome()
+    abs_svg = os.path.abspath(svg_path)
+    with tempfile.NamedTemporaryFile("w", suffix=".html", delete=False, encoding="utf-8") as tf:
+        tf.write(
+            f"""<!DOCTYPE html>
+<html>
+<head>
+<style>
+  @page {{ size: {w_mm:.2f}mm {h_mm:.2f}mm; margin: 0; }}
+  html, body {{ margin: 0; padding: 0; width: {w_mm:.2f}mm; height: {h_mm:.2f}mm; overflow: hidden; }}
+  img {{ width: {w_mm:.2f}mm; height: {h_mm:.2f}mm; display: block; }}
+</style>
+</head>
+<body><img src="file://{abs_svg}"/></body>
+</html>"""
+        )
+        html_path = tf.name
+
+    try:
+        subprocess.run(
+            [
+                chrome,
+                "--headless",
+                "--disable-gpu",
+                "--no-pdf-header-footer",
+                f"--print-to-pdf={rgb_pdf}",
+                f"file://{html_path}",
+            ],
+            check=True,
+        )
+    finally:
+        os.unlink(html_path)
+
+
+def set_pdf_boxes(pdf_path: str, w_mm: float, h_mm: float, bleed_mm: float, crop_marks: bool) -> None:
+    margin_mm = (bleed_mm + 7.5) if crop_marks else bleed_mm
+    trim_x0 = margin_mm * PT_PER_MM
+    trim_y0 = margin_mm * PT_PER_MM
+    trim_x1 = (w_mm - margin_mm) * PT_PER_MM
+    trim_y1 = (h_mm - margin_mm) * PT_PER_MM
+
+    bleed_x0 = (margin_mm - bleed_mm) * PT_PER_MM
+    bleed_y0 = (margin_mm - bleed_mm) * PT_PER_MM
+    bleed_x1 = (w_mm - margin_mm + bleed_mm) * PT_PER_MM
+    bleed_y1 = (h_mm - margin_mm + bleed_mm) * PT_PER_MM
+
+    with pikepdf.open(pdf_path, allow_overwriting_input=True) as pdf:
+        page = pdf.pages[0]
+        page.TrimBox = [trim_x0, trim_y0, trim_x1, trim_y1]
+        page.BleedBox = [bleed_x0, bleed_y0, bleed_x1, bleed_y1]
+        pdf.save(pdf_path)
+
+
+def preflight_check(pdf_path: str) -> None:
+    """Verify PDF/X-1a print readiness: zero fonts, zero RGB, valid TrimBox/BleedBox."""
+    issues: list[str] = []
+    with pikepdf.open(pdf_path) as pdf:
+        for idx, page in enumerate(pdf.pages, start=1):
+            if "/TrimBox" not in page:
+                issues.append(f"Page {idx}: missing /TrimBox")
+            if "/BleedBox" not in page:
+                issues.append(f"Page {idx}: missing /BleedBox")
+            res = page.get("/Resources", pikepdf.Dictionary())
+            if "/Font" in res and len(res["/Font"]) > 0:
+                issues.append(f"Page {idx}: found {len(res['/Font'])} un-outlined font(s)")
+            cs_dict = res.get("/ColorSpace", pikepdf.Dictionary())
+            for cs_name, cs_val in cs_dict.items():
+                cs_str = str(cs_val)
+                if "DeviceRGB" in cs_str or "CalRGB" in cs_str:
+                    issues.append(f"Page {idx}: RGB color space {cs_name} ({cs_str})")
+            raw_stream = b"".join(
+                s.read_bytes() for s in (page.Contents if isinstance(page.Contents, pikepdf.Array) else [page.Contents])
+            )
+            if b"DeviceRGB" in raw_stream or b" rg\n" in raw_stream or b" RG\n" in raw_stream:
+                issues.append(f"Page {idx}: DeviceRGB operator found in content stream")
+
+    if issues:
+        raise SystemExit("[Preflight FAIL]\n- " + "\n- ".join(issues))
+    print("[Preflight PASS] 0 fonts, 0 DeviceRGB, TrimBox & BleedBox verified.")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Export SVG to print-ready CMYK PDF/X-1a.")
+    parser.add_argument("input_svg", help="Input bleed SVG path")
+    parser.add_argument("output_pdf", help="Output CMYK PDF path")
+    parser.add_argument("--bleed-mm", type=float, default=3.0, help="Bleed width in mm (default: 3.0)")
+    parser.add_argument("--crop-marks", dest="crop_marks", action="store_true", default=True)
+    parser.add_argument("--no-crop-marks", dest="crop_marks", action="store_false")
+    parser.add_argument("--icc-profile", default=None, help="Path to CMYK ICC profile (default: Asia JapanColor2001Coated)")
+    args = parser.parse_args()
+
+    gs = shutil.which("gs")
+    if not gs:
+        raise SystemExit(
+            "Ghostscript (gs) is required for CMYK PDF/X-1a conversion.\n"
+            "Install on macOS: brew install ghostscript\n"
+            "Install on Ubuntu/Debian: sudo apt-get install -y ghostscript icc-profiles"
+        )
+
+    icc = find_icc_profile(args.icc_profile)
+    if not icc:
+        raise SystemExit(
+            "No CMYK ICC profile found (e.g. JapanColor2001Coated.icc).\n"
+            "Pass --icc-profile /path/to/JapanColor2001Coated.icc or install icc-profiles."
+        )
+
+    w_mm, h_mm = parse_svg_mm(args.input_svg)
+    with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tf:
+        rgb_pdf = tf.name
+
+    try:
+        svg_to_rgb_pdf(args.input_svg, rgb_pdf, w_mm, h_mm)
+        subprocess.run(
+            [
+                gs,
+                "-dSAFER",
+                "-dBATCH",
+                "-dNOPAUSE",
+                "-dPDFX=true",
+                "-dPDFACompatibilityPolicy=1",
+                "-dCompatibilityLevel=1.3",
+                "-dOverrideICC=true",
+                "-sDEVICE=pdfwrite",
+                "-sColorConversionStrategy=CMYK",
+                "-dProcessColorModel=/DeviceCMYK",
+                f"-sOutputICCProfile={icc}",
+                f"-sOutputFile={args.output_pdf}",
+                rgb_pdf,
+            ],
+            check=True,
+        )
+        set_pdf_boxes(args.output_pdf, w_mm, h_mm, args.bleed_mm, args.crop_marks)
+        preflight_check(args.output_pdf)
+        print(f"Exported CMYK PDF/X-1a: {args.output_pdf} (ICC: {os.path.basename(icc)})")
+    finally:
+        if os.path.exists(rgb_pdf):
+            os.unlink(rgb_pdf)
+
+
+if __name__ == "__main__":
+    main()
