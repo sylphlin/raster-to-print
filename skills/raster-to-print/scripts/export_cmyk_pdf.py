@@ -176,6 +176,7 @@ def svg_to_rgb_pdf(svg_path: str, rgb_pdf: str, w_mm: float, h_mm: float) -> Non
 _CMYK_BLACK_RE = re.compile(
     rb"([0-9.]+)\s+([0-9.]+)\s+([0-9.]+)\s+([0-9.]+)\s+(k|K)\b"
 )
+_LINE_WIDTH_RE = re.compile(rb"([0-9.]+)\s+w\b")
 
 
 def _normalize_cmyk_stream(stream_bytes: bytes) -> bytes:
@@ -219,8 +220,9 @@ def finalize_cmyk_pdf(pdf_path: str, w_mm: float, h_mm: float, bleed_mm: float, 
 
 
 def preflight_check(pdf_path: str) -> None:
-    """Verify PDF/X-1a print readiness: PDF <=1.3, OutputIntents, 0 fonts, 0 RGB, no SMask."""
+    """Verify PDF/X-1a print readiness: PDF <=1.3, OutputIntents, 0 fonts, 0 RGB, no SMask, TAC/hairline."""
     issues: list[str] = []
+    warnings: list[str] = []
     with pikepdf.open(pdf_path) as pdf:
         if float(pdf.pdf_version) > 1.3:
             issues.append(f"PDF version is {pdf.pdf_version} (PDF/X-1a requires <= 1.3)")
@@ -248,9 +250,25 @@ def preflight_check(pdf_path: str) -> None:
             )
             if b"DeviceRGB" in raw_stream or b" rg\n" in raw_stream or b" RG\n" in raw_stream:
                 issues.append(f"Page {idx}: DeviceRGB operator found in content stream")
+            # Lightweight vector TAC (>320%) and hairline (<0.25pt) warnings
+            max_tac = max(
+                (float(m.group(1)) + float(m.group(2)) + float(m.group(3)) + float(m.group(4))
+                 for m in _CMYK_BLACK_RE.finditer(raw_stream)),
+                default=0.0,
+            )
+            if max_tac > 3.20:
+                warnings.append(f"Page {idx}: vector TAC reaches {max_tac * 100:.0f}% (> 320%)")
+            min_lw = min(
+                (float(m.group(1)) for m in _LINE_WIDTH_RE.finditer(raw_stream) if float(m.group(1)) > 0),
+                default=1.0,
+            )
+            if min_lw < 0.25:
+                warnings.append(f"Page {idx}: hairline stroke {min_lw:.2f} pt (< 0.25 pt)")
 
     if issues:
         raise SystemExit("[Preflight FAIL]\n- " + "\n- ".join(issues))
+    for w in warnings:
+        print(f"[Preflight WARN] {w}")
     print("[Preflight PASS] PDF 1.3, OutputIntents, 0 fonts, 0 DeviceRGB, 0 SMask, 100% K, TrimBox/BleedBox verified.")
 
 

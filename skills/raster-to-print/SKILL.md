@@ -21,12 +21,13 @@ Convert a high-resolution raster image (poster, flyer, infographic, or banner) i
 Run `scripts/inspect_image.py` to check pixel dimensions, save readable band crops, and decode any QR codes (cross-platform via `pillow` and `opencv-python-headless`):
 
 ```bash
-uv run --with pillow --with opencv-python-headless \
+uv run --with pillow --with numpy --with opencv-python-headless \
   python3 ~/.gemini/config/plugins/raster-to-print/skills/raster-to-print/scripts/inspect_image.py \
   --image /path/to/original.png --crop-dir /tmp/svg_crops
 ```
 
 - Chat platforms often downscale uploaded images (for example, to ~400 px width). If the image is too small to read body text or decode QR codes clearly, stop and ask the user for the local file path to the original high-resolution image.
+- If `inspect_image.py` outputs `[Suitability WARNING]` (photographic / continuous-tone image), stop and inform the user that photographic images are not suitable for raster-to-vector print conversion.
 
 ### Step 2: Inspect Crops
 
