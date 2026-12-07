@@ -21,7 +21,7 @@ Run `scripts/inspect_image.py` to check pixel dimensions, save readable band cro
 
 ```bash
 uv run --with pillow --with opencv-python-headless \
-  python3 ~/.gemini/config/skills/raster-to-print/scripts/inspect_image.py \
+  python3 ~/.gemini/config/plugins/raster-to-print/skills/raster-to-print/scripts/inspect_image.py \
   --image /path/to/original.png --crop-dir /tmp/svg_crops
 ```
 
@@ -42,7 +42,7 @@ Example:
 
 ```bash
 uv run --with pillow --with numpy --with scikit-image --with vtracer \
-  python3 ~/.gemini/config/skills/raster-to-print/scripts/trace_region.py \
+  python3 ~/.gemini/config/plugins/raster-to-print/skills/raster-to-print/scripts/trace_region.py \
   --image /path/to/original.png \
   --x 1500 --y 280 --w 1300 --h 240 \
   --mode vtracer --colors 8
@@ -64,7 +64,7 @@ Convert every `<text>` element to pure Bezier `<path>` geometry using `scripts/o
 
 ```bash
 uv run --with fonttools --with uharfbuzz \
-  python3 ~/.gemini/config/skills/raster-to-print/scripts/outline_svg_text.py \
+  python3 ~/.gemini/config/plugins/raster-to-print/skills/raster-to-print/scripts/outline_svg_text.py \
   /path/to/output_print.svg
 ```
 
@@ -79,7 +79,7 @@ grep -c "<text" /path/to/output_print.svg || true
 Add full-bleed background extension (default `3 mm`, adjustable via `--bleed-mm`) and corner trim crop marks (enabled by default, disable with `--no-crop-marks`) to produce the Illustrator-editable print SVG:
 
 ```bash
-python3 ~/.gemini/config/skills/raster-to-print/scripts/prepare_bleed_svg.py \
+python3 ~/.gemini/config/plugins/raster-to-print/skills/raster-to-print/scripts/prepare_bleed_svg.py \
   /path/to/output_print.svg \
   /path/to/output_print_bleed.svg \
   --bleed-mm 3 --crop-marks
@@ -91,7 +91,7 @@ Convert the bleed SVG to a **CMYK PDF/X-1a** file with `TrimBox` and `BleedBox` 
 
 ```bash
 uv run --with pikepdf \
-  python3 ~/.gemini/config/skills/raster-to-print/scripts/export_cmyk_pdf.py \
+  python3 ~/.gemini/config/plugins/raster-to-print/skills/raster-to-print/scripts/export_cmyk_pdf.py \
   /path/to/output_print_bleed.svg \
   /path/to/output_print_cmyk.pdf \
   --bleed-mm 3 --crop-marks

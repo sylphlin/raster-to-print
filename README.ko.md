@@ -73,7 +73,7 @@ flowchart TD
 ## 설치 방법
 
 ```bash
-git clone https://github.com/sylphlin/raster-to-print.git ~/.gemini/config/skills/raster-to-print
+agy plugin install https://github.com/sylphlin/raster-to-print
 ```
 
 - **[uv](https://docs.astral.sh/uv/)**: 필요한 Python 패키지를 자동으로 불러옵니다(Rust 설치 불필요).

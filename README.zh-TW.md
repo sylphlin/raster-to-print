@@ -82,29 +82,34 @@ flowchart TD
 
 ```text
 raster-to-print/
+├── plugin.json                  # Antigravity Plugin 描述檔
+├── assets/
+│   └── logo.svg                 # Plugin 向量圖示
+├── skills/
+│   └── raster-to-print/
+│       ├── SKILL.md             # Agent Skill 規範檔
+│       └── scripts/
+│           ├── inspect_image.py         # 原圖解析度檢查、分段裁切與 QR 解碼
+│           ├── trace_region.py          # VTracer Logo 描圖與銳利 QR 方塊擷取
+│           ├── outline_svg_text.py      # 跨平台文字轉外框 (FontTools + HarfBuzz)
+│           ├── prepare_bleed_svg.py     # 滿版出血延伸與四角裁切線
+│           └── export_cmyk_pdf.py       # Ghostscript CMYK PDF/X-1a 轉檔與 Preflight 檢查
 ├── LICENSE
 ├── README.md
 ├── README.zh-TW.md
 ├── README.zh-CN.md
 ├── README.ja.md
-├── README.ko.md
-├── SKILL.md
-└── scripts/
-    ├── inspect_image.py         # 原圖解析度檢查、分段裁切與 QR 解碼
-    ├── trace_region.py          # VTracer Logo 描圖與銳利 QR 方塊擷取
-    ├── outline_svg_text.py      # 跨平台文字轉外框 (FontTools + HarfBuzz)
-    ├── prepare_bleed_svg.py     # 滿版出血延伸與四角裁切線
-    └── export_cmyk_pdf.py       # Ghostscript CMYK PDF/X-1a 轉檔與 Preflight 檢查
+└── README.ko.md
 ```
 
 ---
 
 ## 安裝方式
 
-### 1. 安裝 Skill
+### 1. 安裝 Antigravity Plugin
 
 ```bash
-git clone https://github.com/sylphlin/raster-to-print.git ~/.gemini/config/skills/raster-to-print
+agy plugin install https://github.com/sylphlin/raster-to-print
 ```
 
 ### 2. 環境需求

@@ -82,29 +82,34 @@ flowchart TD
 
 ```text
 raster-to-print/
+├── plugin.json                  # Antigravity plugin manifest
+├── assets/
+│   └── logo.svg                 # Plugin vector icon
+├── skills/
+│   └── raster-to-print/
+│       ├── SKILL.md             # Agent Skill specification
+│       └── scripts/
+│           ├── inspect_image.py         # Resolution check, band crops, and OpenCV QR decode
+│           ├── trace_region.py          # VTracer logo tracing and sharp QR module tracing
+│           ├── outline_svg_text.py      # Cross-platform text-to-path outlining (FontTools + HarfBuzz)
+│           ├── prepare_bleed_svg.py     # Print bleed extension and corner crop marks
+│           └── export_cmyk_pdf.py       # Ghostscript CMYK PDF/X-1a export and pikepdf preflight
 ├── LICENSE
 ├── README.md
 ├── README.zh-TW.md
 ├── README.zh-CN.md
 ├── README.ja.md
-├── README.ko.md
-├── SKILL.md
-└── scripts/
-    ├── inspect_image.py         # Resolution check, band crops, and OpenCV QR decode
-    ├── trace_region.py          # VTracer logo tracing and sharp QR module tracing
-    ├── outline_svg_text.py      # Cross-platform text-to-path outlining (FontTools + HarfBuzz)
-    ├── prepare_bleed_svg.py     # Print bleed extension and corner crop marks
-    └── export_cmyk_pdf.py       # Ghostscript CMYK PDF/X-1a export and pikepdf preflight
+└── README.ko.md
 ```
 
 ---
 
 ## Installation
 
-### 1. Install the Skill
+### 1. Install the Antigravity Plugin
 
 ```bash
-git clone https://github.com/sylphlin/raster-to-print.git ~/.gemini/config/skills/raster-to-print
+agy plugin install https://github.com/sylphlin/raster-to-print
 ```
 
 ### 2. Prerequisites

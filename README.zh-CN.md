@@ -81,7 +81,7 @@ flowchart TD
 ## 安装方式
 
 ```bash
-git clone https://github.com/sylphlin/raster-to-print.git ~/.gemini/config/skills/raster-to-print
+agy plugin install https://github.com/sylphlin/raster-to-print
 ```
 
 - **[uv](https://docs.astral.sh/uv/)**：运行时自动按需加载 Python 依赖（`vtracer` 提供预编译包，**无需安装 Rust**）。

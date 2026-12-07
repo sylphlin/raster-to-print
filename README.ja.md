@@ -73,7 +73,7 @@ flowchart TD
 ## インストール
 
 ```bash
-git clone https://github.com/sylphlin/raster-to-print.git ~/.gemini/config/skills/raster-to-print
+agy plugin install https://github.com/sylphlin/raster-to-print
 ```
 
 - **[uv](https://docs.astral.sh/uv/)**：依存パッケージを自動取得します（Rust コンパイラ不要）。
