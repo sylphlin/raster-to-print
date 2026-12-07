@@ -135,19 +135,14 @@ agy plugin install https://github.com/sylphlin/raster-to-print
 
 ### 預設規格總覽
 
-直接執行 `/raster-to-print @poster_highres.png` 時，會自動套用以下預設規格：
+執行 `/raster-to-print @poster_highres.png` 會自動完成文字全轉外框、Logo/QR 精準描繪、寫實照片防護，以及寫入 `TrimBox`/`BleedBox` 與 PDF 1.3 印前體檢；以下為可自由調整的參數選項：
 
 | 項目 | 預設值 | 可支援選項 |
 | :--- | :--- | :--- |
 | **輸出格式** | `SVG + PDF`（全外框含出血 SVG + CMYK PDF/X-1a） | `SVG + PDF`、`SVG`、`PDF` |
-| **文字轉外框** | 開啟（剩餘 `<text>` 標籤數：`0`） | 預設強制啟用 |
-| **Logo / QR 描繪** | Logo 採 `vtracer` 無白縫曲線；QR 採 90° 銳利方格 | 預設啟用（特殊圖示可加 `--force-trace`） |
-| **寫實照片防護** | 整張寫實圖直接阻擋；局部小照片禁止轉向量，詢問是否裁切高解析點陣嵌入 | 自動偵測 + 混合版面互動確認 |
 | **滿版出血** | 四周各 **`3 mm`** | 任意 mm 數值（如 `0mm`、`3mm`、`5mm`、`10mm`） |
-| **四角裁切線** | 開啟（獨立圖層 `layer-crop-marks`，位於出血區外側） | `開啟 (on)`、`關閉 (off)` |
+| **四角裁切線** | `開啟 (on)`（獨立圖層 `layer-crop-marks`，位於出血區外側） | `開啟 (on)`、`關閉 (off)` |
 | **區域 / ICC 標準** | `auto`（語系優先：亞洲 `JapanColor`、歐洲 `FOGRA39`、北美 `GRACoL`） | `auto`、`asia`、`eu`、`na` 或自訂 `.icc` 路徑 |
-| **PDF 頁面框** | 自動寫入 `TrimBox` 與 `BleedBox` | 預設強制寫入 |
-| **印前體檢（Preflight）** | 開啟（PDF 1.3、`OutputIntents`、0 字體、0 RGB、0 `/SMask`、`100% K`、TAC 與極細線檢查） | 預設強制檢查 |
 
 ### 情境 1：一行快速出圖（套用全部預設值）
 
