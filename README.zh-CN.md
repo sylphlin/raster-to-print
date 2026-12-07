@@ -102,7 +102,7 @@ agy plugin install https://github.com/sylphlin/raster-to-print
 ### 场景 1：标准商业印刷转档（全部默认）
 
 ```text
-/raster-to-print 原图: @poster_highres.png, 出血: 3mm, 输出: SVG + CMYK PDF/X-1a
+/raster-to-print 原图: @poster_highres.png, 出血: 3mm, 输出: SVG + PDF
 ```
 
 ### 场景 2：仅导出全转曲 SVG（供 Illustrator 微调）
@@ -111,10 +111,16 @@ agy plugin install https://github.com/sylphlin/raster-to-print
 /raster-to-print 原图: @poster_highres.png, 输出: SVG
 ```
 
-### 场景 3：自定义出血、裁切线或 ICC（覆盖默认值）
+### 场景 3：大型展架 / 易拉宝（自定义出血、关闭裁切线）
 
 ```text
-/raster-to-print 原图: @rollup_banner.png, 出血: 10mm, 裁切线: 关闭, ICC: CoatedFOGRA39
+/raster-to-print 原图: @rollup_banner.png, 出血: 10mm, 裁切线: 关闭
+```
+
+### 场景 4：欧洲印刷标准（使用 `Coated FOGRA39`）
+
+```text
+/raster-to-print 原图: @poster_highres.png, ICC: CoatedFOGRA39
 ```
 
 ---

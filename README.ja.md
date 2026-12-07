@@ -92,7 +92,7 @@ agy plugin install https://github.com/sylphlin/raster-to-print
 ### シナリオ 1：標準印刷データ変換（デフォルト設定）
 
 ```text
-/raster-to-print 元画像: @poster_highres.png, 塗り足し: 3mm, 出力: SVG + CMYK PDF/X-1a
+/raster-to-print 元画像: @poster_highres.png, 塗り足し: 3mm, 出力: SVG + PDF
 ```
 
 ### シナリオ 2：印刷用 SVG のみ出力（Illustrator 編集用）
@@ -101,10 +101,16 @@ agy plugin install https://github.com/sylphlin/raster-to-print
 /raster-to-print 元画像: @poster_highres.png, 出力: SVG
 ```
 
-### シナリオ 3：塗り足し・トンボ・ICC のカスタム指定
+### シナリオ 3：大型バナー（カスタム塗り足し・トンボなし）
 
 ```text
-/raster-to-print 元画像: @rollup_banner.png, 塗り足し: 10mm, トンボ: なし, ICC: CoatedFOGRA39
+/raster-to-print 元画像: @rollup_banner.png, 塗り足し: 10mm, トンボ: なし
+```
+
+### シナリオ 4：欧州印刷規格（`Coated FOGRA39`）
+
+```text
+/raster-to-print 元画像: @poster_highres.png, ICC: CoatedFOGRA39
 ```
 
 ---

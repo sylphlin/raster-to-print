@@ -134,7 +134,7 @@ Operate **`raster-to-print`** directly through natural language prompts or `/ras
 ### Scenario 1: Standard Commercial Print Conversion (All Defaults)
 
 ```text
-/raster-to-print Source: @poster_highres.png, Bleed: 3mm, Output: SVG + CMYK PDF/X-1a
+/raster-to-print Source: @poster_highres.png, Bleed: 3mm, Output: SVG + PDF
 ```
 
 ### Scenario 2: Outlined Print SVG Only (For Illustrator Editing)
@@ -143,10 +143,16 @@ Operate **`raster-to-print`** directly through natural language prompts or `/ras
 /raster-to-print Source: @poster_highres.png, Output: SVG
 ```
 
-### Scenario 3: Custom Bleed, Crop Marks, or ICC Profile (Overrides)
+### Scenario 3: Large-Format Banner (Custom Bleed & No Crop Marks)
 
 ```text
-/raster-to-print Source: @rollup_banner.png, Bleed: 10mm, Crop marks: off, ICC: CoatedFOGRA39
+/raster-to-print Source: @rollup_banner.png, Bleed: 10mm, Crop marks: off
+```
+
+### Scenario 4: European Print Standard (`Coated FOGRA39`)
+
+```text
+/raster-to-print Source: @poster_highres.png, ICC: CoatedFOGRA39
 ```
 
 ---

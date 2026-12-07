@@ -92,7 +92,7 @@ agy plugin install https://github.com/sylphlin/raster-to-print
 ### 시나리오 1: 표준 인쇄 변환 (기본값 적용)
 
 ```text
-/raster-to-print 원본: @poster_highres.png, 도련: 3mm, 출력: SVG + CMYK PDF/X-1a
+/raster-to-print 원본: @poster_highres.png, 도련: 3mm, 출력: SVG + PDF
 ```
 
 ### 시나리오 2: 인쇄용 SVG만 내보내기 (Illustrator 편집용)
@@ -101,10 +101,16 @@ agy plugin install https://github.com/sylphlin/raster-to-print
 /raster-to-print 원본: @poster_highres.png, 출력: SVG
 ```
 
-### 시나리오 3: 도련, 재단선, ICC 프로파일 사용자 지정
+### 시나리오 3: 대형 배너 (사용자 지정 도련, 재단선 제외)
 
 ```text
-/raster-to-print 원본: @rollup_banner.png, 도련: 10mm, 재단선: 끄기, ICC: CoatedFOGRA39
+/raster-to-print 원본: @rollup_banner.png, 도련: 10mm, 재단선: 끄기
+```
+
+### 시나리오 4: 유럽 인쇄 표준 (`Coated FOGRA39`)
+
+```text
+/raster-to-print 원본: @poster_highres.png, ICC: CoatedFOGRA39
 ```
 
 ---
