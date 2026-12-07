@@ -133,36 +133,21 @@ agy plugin install https://github.com/sylphlin/raster-to-print
 
 ### 情境 1：標準商業印刷轉檔（套用全部預設值）
 
-- **簡潔指令**：
-  ```text
-  /raster-to-print 原圖: @poster_highres.png, 出血: 3mm, 輸出: SVG + CMYK PDF/X-1a
-  ```
-- **自然語言 Prompt**：
-  ```text
-  幫我把 @poster_highres.png 轉成印刷用檔案。
-  ```
+```text
+/raster-to-print 原圖: @poster_highres.png, 出血: 3mm, 輸出: SVG + CMYK PDF/X-1a
+```
 
 ### 情境 2：僅產出全外框印刷 SVG（供 Illustrator 微調）
 
-- **簡潔指令**：
-  ```text
-  /raster-to-print 原圖: @poster_highres.png, 輸出: SVG
-  ```
-- **自然語言 Prompt**：
-  ```text
-  把 @poster_highres.png 轉成印刷用 SVG 就好。
-  ```
+```text
+/raster-to-print 原圖: @poster_highres.png, 輸出: SVG
+```
 
 ### 情境 3：自訂出血寬度、裁切線或 ICC 設定（覆寫預設值）
 
-- **簡潔指令**：
-  ```text
-  /raster-to-print @rollup_banner.png, 出血: 10mm, 裁切線: 關閉, ICC: CoatedFOGRA39
-  ```
-- **自然語言 Prompt**：
-  ```text
-  把 @rollup_banner.png 轉成印刷檔，改加 10mm 出血、不要裁切線，色彩設定檔改用 Coated FOGRA39。
-  ```
+```text
+/raster-to-print 原圖: @rollup_banner.png, 出血: 10mm, 裁切線: 關閉, ICC: CoatedFOGRA39
+```
 
 ---
 

@@ -133,36 +133,21 @@ Operate **`raster-to-print`** directly through natural language prompts or `/ras
 
 ### Scenario 1: Standard Commercial Print Conversion (All Defaults)
 
-- **Concise Command**:
-  ```text
-  /raster-to-print Source: @poster_highres.png, Bleed: 3mm, Output: SVG + CMYK PDF/X-1a
-  ```
-- **Natural Language Prompt**:
-  ```text
-  Convert @poster_highres.png for commercial printing.
-  ```
+```text
+/raster-to-print Source: @poster_highres.png, Bleed: 3mm, Output: SVG + CMYK PDF/X-1a
+```
 
 ### Scenario 2: Outlined Print SVG Only (For Illustrator Editing)
 
-- **Concise Command**:
-  ```text
-  /raster-to-print Source: @poster_highres.png, Output: SVG
-  ```
-- **Natural Language Prompt**:
-  ```text
-  Convert @poster_highres.png to an outlined print SVG only.
-  ```
+```text
+/raster-to-print Source: @poster_highres.png, Output: SVG
+```
 
 ### Scenario 3: Custom Bleed, Crop Marks, or ICC Profile (Overrides)
 
-- **Concise Prompt**:
-  ```text
-  /raster-to-print @rollup_banner.png, Bleed: 10mm, Crop marks: off, ICC: CoatedFOGRA39
-  ```
-- **Natural Language Prompt**:
-  ```text
-  Convert @rollup_banner.png for printing with 10 mm bleed, no crop marks, and Coated FOGRA39.
-  ```
+```text
+/raster-to-print Source: @rollup_banner.png, Bleed: 10mm, Crop marks: off, ICC: CoatedFOGRA39
+```
 
 ---
 
