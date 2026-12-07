@@ -43,17 +43,14 @@ flowchart TD
         QR["QR Code 黑白方块<br/>(90 度锐利直角多边形)"]:::stage2Style
     end
 
-    subgraph S3["阶段 3：分层矢量重绘与文字转曲 (outline_svg_text.py)"]
+    subgraph S3["阶段 3：分层重建与一站式定稿验证 (finalize_svg.py)"]
         LAY["图层化矢量重建<br/>(300 DPI 物理 mm 尺寸 + 渐变 + 卡片)"]:::stage3Style
-        OUTL["跨平台文字全转曲<br/>(FontTools + HarfBuzz — 无字体依赖)"]:::stage3Style
-        LAY --> OUTL
+        FIN["一次完成：转曲 + 3mm 出血裁切线 + 预览与 QR 把关<br/>(FontTools 零文字 + resvg-py 渲染验证)"]:::stage3Style
+        LAY --> FIN
     end
 
-    subgraph S4["阶段 4：满版出血、视觉/QR 把关与 CMYK PDF/X-1a"]
-        BLEED["满版出血延伸与裁切标记<br/>(默认 3 mm 出血 + 四角裁切线)"]:::stage4Style
-        GATE["视觉与 QR 扫描把关 (render_preview.py)<br/>(转 PDF 前先确认转曲、Logo 与 QR 可扫描)"]:::stage4Style
-        CMYK["Ghostscript PDF/X-1a + pikepdf 自动体检<br/>(DeviceCMYK + TrimBox/BleedBox + 零 RGB 检查)"]:::stage4Style
-        BLEED --> GATE --> CMYK
+    subgraph S4["阶段 4：CMYK PDF/X-1a 转档与体检 (export_cmyk_pdf.py)"]
+        CMYK["Ghostscript PDF/X-1a + pikepdf 自动体检<br/>(DeviceCMYK + 100% K + TrimBox/BleedBox + 零 RGB)"]:::stage4Style
     end
 
     subgraph Deliverables["最终印刷交付产物"]
@@ -66,17 +63,15 @@ flowchart TD
     INS --> QR
     LOGO --> LAY
     QR --> LAY
-    OUTL --> BLEED
-    GATE --> OUT_SVG
+    FIN --> OUT_SVG
+    FIN --> CMYK
     CMYK --> OUT_PDF
 ```
 
-1. **高分辨率把关与 QR 解码**：若聊天平台上传的图片被自动压缩，Agent 会立即停止并请求本机高分辨率原图路径，避免小字与 QR Code 失真。
-2. **Logo 零字体模拟规范**：严禁使用系统字体替代任何公司 Logo 或合作伙伴字标，统一通过 `vtracer` 从原图描绘为无白缝的堆叠矢量路径。
-3. **跨平台文字全转曲**：自动将所有 `<text>` 与 `<tspan>` 转为贝塞尔曲线 `<path>`，在任何系统或印刷 RIP 中打开均不会缺字跑版。
-4. **满版出血与裁切线**：默认向外延伸 **3 mm** 出血并绘制四角裁切线（均可通过对话参数调整或关闭）。
-5. **CMYK PDF/X-1a 与自动体检**：转为 PDF 1.3 `DeviceCMYK`（无 Chrome 时自动使用 `cairosvg` 备援），将四色黑规范化为纯黑 `100% K`，写入 `TrimBox` / `BleedBox`，并以 `pikepdf` 检查 `OutputIntents`、零字体、零 RGB 与零未扁平化 `/SMask`（无需 Java）。
-6. **免浏览器预览渲染（`render_preview.py`）**：通过 `resvg-py` 跨平台将 SVG 渲染为 PNG 进行视觉与 QR 扫描验证。
+1. **高分辨率把关与 QR 解码（`inspect_image.py`）**：确认像素尺寸并以 OpenCV 解码 QR Code；若图片遭聊天室压缩或属写实照片，Agent 会立即停止并提醒用户。
+2. **Logo 零字体模拟规范（`trace_region.py`）**：严禁使用系统字体替代任何公司 Logo 或合作伙伴字标，统一通过 `vtracer` 描绘为无白缝的堆叠矢量路径；QR Code 采用 90° 锐利方块。
+3. **一站式转曲、出血与视觉/QR 把关（`finalize_svg.py` + `outline_svg_text.py`）**：单次命令自动完成文字全转曲（无中文字体时自动缓存开源 Noto Sans CJK）、延伸 `3 mm` 满版出血与四角裁切线，并以 `resvg-py` 渲染预览图与验证 QR Code，通过后再转 PDF。
+4. **CMYK PDF/X-1a 与自动体检（`export_cmyk_pdf.py`）**：转为 PDF 1.3 `DeviceCMYK`（无 Chrome 时自动使用 `cairosvg` 备援），将四色黑规范化为纯黑 `100% K`，写入 `TrimBox` / `BleedBox`，并以 `pikepdf` 验证 `OutputIntents`、零字体、零 RGB、零 `/SMask`、TAC 与极细线。
 
 ---
 

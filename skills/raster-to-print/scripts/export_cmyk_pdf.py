@@ -122,7 +122,7 @@ def parse_svg_mm(svg_path: str) -> tuple[float, float]:
     w_m = re.search(r'<svg[^>]*\bwidth="([0-9.]+)mm"', head)
     h_m = re.search(r'<svg[^>]*\bheight="([0-9.]+)mm"', head)
     if not w_m or not h_m:
-        raise SystemExit("SVG root must specify width and height in mm (run prepare_bleed_svg.py first).")
+        raise SystemExit("SVG root must specify width and height in mm (run finalize_svg.py first).")
     return float(w_m.group(1)), float(h_m.group(1))
 
 

@@ -10,11 +10,12 @@ When you execute tasks or skills from this plugin, you MUST follow these operati
 - Do NOT edit or overwrite plugin scripts during task execution.
 - Resolve `<PLUGIN_ROOT>` as two directory levels above `skills/raster-to-print/SKILL.md` (`../../`, e.g., `~/.gemini/config/plugins/raster-to-print`).
 
-## 2. High-Resolution Source Verification
-- If `inspect_image.py` reports a full photographic image (`[Suitability WARNING]`), stop immediately and inform the user. For mixed layouts with local photos (portraits/product shots), NEVER trace them with `vtracer`; check effective DPI and ask the user whether to embed the cropped raster or abort.
-- If the user pasted an image directly into chat and the platform downscaled it (blurry small text or unreadable QR code), stop immediately and ask the user for `@file` or the local path to the high-resolution original.
+## 2. High-Resolution Source & Visual Photo Guard
+- Always run `inspect_image.py` first to verify pixel dimensions and decode QR codes.
+- If the user pasted an image directly into chat and the platform downscaled it (blurry small text or unreadable QR code), stop immediately and ask for `@file` or the local path to the high-resolution original.
+- Visually inspect the image: if it is a full photographic poster, stop and inform the user it is unsuitable for vector conversion. For mixed layouts with local photos (portraits/product shots), NEVER trace them with `vtracer`; ask the user whether to embed the high-res raster crop or abort.
 
-## 3. Zero-Font-Approximation for Logos & Default Prepress Standards
+## 3. Zero-Font-Approximation for Logos & Verification Gate
 - NEVER recreate company logos or partner marks using `<text>` or system fonts; trace them with `trace_region.py --mode vtracer` (or embed client-supplied vector files).
-- Always outline all remaining `<text>` elements with `outline_svg_text.py` (`0` `<text>` tags remaining).
-- Apply default prepress settings unless overridden by the user: `3 mm` bleed, corner crop marks enabled, `--region auto` (locale-first regional ICC: Asia `JapanColor2001Coated`/`2011`, Europe `CoatedFOGRA39`/`PSOcoated_v3`, North America `GRACoL`/`SWOP`), `TrimBox`/`BleedBox`, and automated `preflight_check` when Ghostscript (`gs`) is available.
+- Run `finalize_svg.py` to outline all `<text>` elements (`0` remaining), apply default prepress settings (`3 mm` bleed, corner crop marks enabled unless overridden), render the `resvg-py` preview, and verify QR decoding BEFORE running `export_cmyk_pdf.py`.
+- For CMYK PDF/X-1a export, default to `--region auto` (locale-first regional ICC: Asia `JapanColor`, Europe `FOGRA39`, North America `GRACoL`), `TrimBox`/`BleedBox`, `100% K` pure-black normalization, and automated `pikepdf` preflight.

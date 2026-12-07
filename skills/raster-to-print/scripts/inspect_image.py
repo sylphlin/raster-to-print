@@ -1,37 +1,30 @@
-"""Inspect image dimensions, vector suitability, QR codes, and crop regions (cross-platform)."""
+"""Inspect image dimensions, decode QR codes, and optionally crop horizontal bands."""
 
 import argparse
 import os
 import cv2
-import numpy as np
 from PIL import Image
 
 
-def assess_vector_suitability(img: Image.Image) -> tuple[bool, float]:
-    """Check whether an image has enough flat/graphic regions for vector print conversion."""
-    thumb = img.convert("RGB")
-    thumb.thumbnail((256, 256))
-    arr = np.array(thumb, dtype=np.int16)
-    dx = np.max(np.abs(arr[:, 1:, :] - arr[:, :-1, :]), axis=2)
-    dy = np.max(np.abs(arr[1:, :, :] - arr[:-1, :, :]), axis=2)
-    flat_ratio = float((np.mean(dx <= 4) + np.mean(dy <= 4)) / 2.0)
-    return flat_ratio >= 0.35, flat_ratio
+def decode_qr_codes(image_path: str) -> list[str]:
+    """Return all decoded QR payloads found in an image."""
+    cv_img = cv2.imread(image_path)
+    if cv_img is None:
+        return []
+    detector = cv2.QRCodeDetector()
+    ok, decoded, _points, _ = detector.detectAndDecodeMulti(cv_img)
+    if ok and decoded:
+        return [t for t in decoded if t]
+    text, _pts, _ = detector.detectAndDecode(cv_img)
+    return [text] if text else []
 
 
 def inspect(image_path: str, crop_dir: str | None) -> None:
-    """Print image size, suitability check, QR payloads, and optional band crops."""
+    """Print image dimensions, QR payloads, and optionally save horizontal band crops."""
     Image.MAX_IMAGE_PIXELS = None
     with Image.open(image_path) as img:
         w, h = img.size
         print(f"Dimensions: {w} x {h} ({img.format})")
-        suitable, flat_ratio = assess_vector_suitability(img)
-        if suitable:
-            print(f"Vector Suitability: OK (flat-region ratio: {flat_ratio:.1%})")
-        else:
-            print(
-                f"[Suitability WARNING] Image appears photographic / continuous-tone "
-                f"(flat-region ratio: {flat_ratio:.1%} < 35%). Not suitable for raster-to-vector conversion."
-            )
         if crop_dir:
             os.makedirs(crop_dir, exist_ok=True)
             band_h = max(1, h // 5)
@@ -43,21 +36,12 @@ def inspect(image_path: str, crop_dir: str | None) -> None:
                 band.save(os.path.join(crop_dir, f"band_{i + 1}.png"))
             print(f"Saved 5 band crops to {crop_dir}")
 
-    # Decode QR codes with OpenCV
-    cv_img = cv2.imread(image_path)
-    if cv_img is not None:
-        detector = cv2.QRCodeDetector()
-        ok, decoded, _points, _ = detector.detectAndDecodeMulti(cv_img)
-        if ok and decoded:
-            for idx, text in enumerate(decoded):
-                if text:
-                    print(f"QR[{idx}]: {text}")
-        else:
-            text, _pts, _ = detector.detectAndDecode(cv_img)
-            if text:
-                print(f"QR[0]: {text}")
-            else:
-                print("QR: none detected")
+    qr_list = decode_qr_codes(image_path)
+    if qr_list:
+        for idx, text in enumerate(qr_list):
+            print(f"QR[{idx}]: {text}")
+    else:
+        print("QR: none detected")
 
 
 def main() -> None:

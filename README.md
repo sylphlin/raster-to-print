@@ -43,17 +43,14 @@ flowchart TD
         QR["QR Code Modules<br/>(90-Degree Sharp Polygons)"]:::stage2Style
     end
 
-    subgraph S3["Stage 3: Layered SVG & Text Outlining (outline_svg_text.py)"]
+    subgraph S3["Stage 3: Layered SVG & Unified Finalization (finalize_svg.py)"]
         LAY["Layered Vector Reconstruction<br/>(300 DPI mm Dimensions + Gradients + Cards)"]:::stage3Style
-        OUTL["Cross-Platform Text Outlining<br/>(FontTools + HarfBuzz — Zero Fonts Required)"]:::stage3Style
-        LAY --> OUTL
+        FIN["One-Pass Outlining, Bleed & Preview Gate<br/>(FontTools 0-Text + 3 mm Bleed + resvg-py QR Check)"]:::stage3Style
+        LAY --> FIN
     end
 
-    subgraph S4["Stage 4: Bleed, Visual/QR Gate & CMYK PDF/X-1a"]
-        BLEED["Full-Bleed Extension & Crop Marks<br/>(Default 3 mm Bleed + Corner Trim Marks)"]:::stage4Style
-        GATE["Visual & QR Scan Gate (render_preview.py)<br/>(Verify Outlines, Logos & QR Payload Before PDF)"]:::stage4Style
-        CMYK["Ghostscript PDF/X-1a + pikepdf Preflight<br/>(DeviceCMYK + TrimBox/BleedBox + 0 RGB Check)"]:::stage4Style
-        BLEED --> GATE --> CMYK
+    subgraph S4["Stage 4: CMYK PDF/X-1a & Preflight (export_cmyk_pdf.py)"]
+        CMYK["Ghostscript PDF/X-1a + pikepdf Preflight<br/>(DeviceCMYK + 100% K + TrimBox/BleedBox + 0 RGB)"]:::stage4Style
     end
 
     subgraph Deliverables["Final Print Deliverables"]
@@ -66,17 +63,15 @@ flowchart TD
     INS --> QR
     LOGO --> LAY
     QR --> LAY
-    OUTL --> BLEED
-    GATE --> OUT_SVG
+    FIN --> OUT_SVG
+    FIN --> CMYK
     CMYK --> OUT_PDF
 ```
 
-1. **Resolution & QR Guard (`inspect_image.py`)**: Checks source pixel dimensions, generates readable band crops, and decodes QR codes with OpenCV. If a chat platform downscaled the image, the agent stops and requests the original high-resolution file path.
-2. **Zero-Font-Approximation Logo Policy (`trace_region.py`)**: Never recreates company logos or partner marks with system fonts. Uses `vtracer` stacked spline clustering for logos (eliminating seams between adjacent colors) and crisp straight polygons for QR code modules.
-3. **Cross-Platform Text Outlining (`outline_svg_text.py`)**: Converts every `<text>` and `<tspan>` element into Bezier `<path>` curves using `fonttools` + `uharfbuzz`, so the SVG opens identically on any OS or print RIP without font installation.
-4. **Configurable Bleed & Crop Marks (`prepare_bleed_svg.py`)**: Extends background fills into the bleed area (default `3 mm`, adjustable) and adds optional corner trim marks outside the bleed zone.
-5. **CMYK PDF/X-1a & Automated Preflight (`export_cmyk_pdf.py`)**: Converts to PDF 1.3 `DeviceCMYK` using Ghostscript and an ICC profile (with `cairosvg` fallback if Chrome is absent), normalizes rich-black to pure `100% K`, writes `TrimBox` and `BleedBox` via `pikepdf`, and verifies `OutputIntents`, `0` fonts, `0` RGB operators, and `0` unflattened `/SMask` transparencies.
-6. **Browser-Free Preview Rendering (`render_preview.py`)**: Renders the final bleed SVG to PNG via `resvg-py` (no Chrome required) for visual and QR code verification.
+1. **Resolution & QR Guard (`inspect_image.py`)**: Checks source pixel dimensions, generates readable band crops, and decodes QR codes with OpenCV. If a chat platform downscaled the image or the image is photographic, the agent stops and informs the user.
+2. **Zero-Font-Approximation Logo Policy (`trace_region.py`)**: Never recreates company logos or partner marks with system fonts. Uses `vtracer` stacked spline clustering for logos (eliminating seams between adjacent colors) and crisp 90° polygons for QR code modules.
+3. **One-Pass Outlining, Bleed & Visual/QR Gate (`finalize_svg.py` + `outline_svg_text.py`)**: Outlines every `<text>` element into Bezier `<path>` curves via `fonttools` + `uharfbuzz` (auto-caching Noto Sans CJK on minimal Linux), extends full-bleed background (`3 mm` default) with corner crop marks, renders a browser-free `resvg-py` preview PNG, and verifies QR decoding before PDF export.
+4. **CMYK PDF/X-1a & Automated Preflight (`export_cmyk_pdf.py`)**: Converts to PDF 1.3 `DeviceCMYK` using Ghostscript and a locale-first regional ICC profile (with `cairosvg` fallback if Chrome is absent), normalizes rich-black to pure `100% K`, writes `TrimBox`/`BleedBox` via `pikepdf`, and verifies `OutputIntents`, `0` fonts, `0` RGB, `0` `/SMask`, TAC, and hairlines.
 
 ---
 
@@ -95,10 +90,9 @@ raster-to-print/
 │       └── scripts/
 │           ├── inspect_image.py         # Resolution check, band crops, and OpenCV QR decode
 │           ├── trace_region.py          # VTracer logo tracing and sharp QR module tracing
-│           ├── outline_svg_text.py      # Cross-platform text-to-path outlining (FontTools + HarfBuzz)
-│           ├── prepare_bleed_svg.py     # Print bleed extension and corner crop marks
-│           ├── export_cmyk_pdf.py       # Ghostscript CMYK PDF/X-1a export and pikepdf preflight
-│           └── render_preview.py        # Browser-free SVG-to-PNG preview via resvg-py
+│           ├── outline_svg_text.py      # Cross-platform text-to-path engine (FontTools + HarfBuzz)
+│           ├── finalize_svg.py          # One-pass outline, bleed, crop marks & resvg-py QR gate
+│           └── export_cmyk_pdf.py       # Ghostscript CMYK PDF/X-1a export and pikepdf preflight
 ├── LICENSE
 ├── README.md
 ├── README.zh-TW.md

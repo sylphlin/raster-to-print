@@ -41,17 +41,14 @@ flowchart TD
         QR["QR 코드 모듈<br/>(90도 직각 폴리곤)"]:::stage2Style
     end
 
-    subgraph S3["Stage 3: 레이어 재구성 및 텍스트 아웃라인 (outline_svg_text.py)"]
+    subgraph S3["Stage 3: 레이어 재구성 및 원패스 마무리 검증 (finalize_svg.py)"]
         LAY["레이어 기반 벡터 재구성<br/>(300 DPI mm 규격 + 그라데이션)"]:::stage3Style
-        OUTL["크로스 플랫폼 텍스트 아웃라인<br/>(FontTools + HarfBuzz)"]:::stage3Style
-        LAY --> OUTL
+        FIN["원패스 아웃라인 + 3mm 도련/재단선 + 시각/QR 검증<br/>(FontTools + resvg-py)"]:::stage3Style
+        LAY --> FIN
     end
 
-    subgraph S4["Stage 4: 도련, 검증 게이트 및 CMYK PDF/X-1a"]
-        BLEED["도련 확장 및 코너 재단선<br/>(기본 3 mm 도련 + 재단선)"]:::stage4Style
-        GATE["시각/QR 스캔 게이트 (render_preview.py)<br/>(PDF 내보내기 전 아웃라인 및 QR 검증)"]:::stage4Style
-        CMYK["Ghostscript PDF/X-1a + pikepdf 프리플라이트<br/>(DeviceCMYK + TrimBox/BleedBox)"]:::stage4Style
-        BLEED --> GATE --> CMYK
+    subgraph S4["Stage 4: CMYK PDF/X-1a 내보내기 및 프리플라이트 (export_cmyk_pdf.py)"]
+        CMYK["Ghostscript PDF/X-1a + pikepdf 프리플라이트<br/>(DeviceCMYK + 100% K + TrimBox/BleedBox)"]:::stage4Style
     end
 
     subgraph Deliverables["최종 인쇄 산출물"]
@@ -64,8 +61,8 @@ flowchart TD
     INS --> QR
     LOGO --> LAY
     QR --> LAY
-    OUTL --> BLEED
-    GATE --> OUT_SVG
+    FIN --> OUT_SVG
+    FIN --> CMYK
     CMYK --> OUT_PDF
 ```
 

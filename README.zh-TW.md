@@ -43,17 +43,14 @@ flowchart TD
         QR["QR Code 黑白方塊<br/>(90 度銳利直角多邊形)"]:::stage2Style
     end
 
-    subgraph S3["階段 3：分層向量重繪與文字轉外框 (outline_svg_text.py)"]
+    subgraph S3["階段 3：分層重建與一站式定稿驗證 (finalize_svg.py)"]
         LAY["圖層化向量重建<br/>(300 DPI 實體 mm 尺寸 + 漸層 + 卡片)"]:::stage3Style
-        OUTL["跨平台文字全轉外框<br/>(FontTools + HarfBuzz — 無字體依賴)"]:::stage3Style
-        LAY --> OUTL
+        FIN["一次完成：轉外框 + 3mm 出血裁切線 + 預覽與 QR 把關<br/>(FontTools 零文字 + resvg-py 渲染驗證)"]:::stage3Style
+        LAY --> FIN
     end
 
-    subgraph S4["階段 4：滿版出血、視覺/QR 把關與 CMYK PDF/X-1a"]
-        BLEED["滿版出血延伸與裁切標記<br/>(預設 3 mm 出血 + 四角裁切線)"]:::stage4Style
-        GATE["視覺與 QR 掃描把關 (render_preview.py)<br/>(轉 PDF 前先確認外框、Logo 與 QR 可掃描)"]:::stage4Style
-        CMYK["Ghostscript PDF/X-1a + pikepdf 自動體檢<br/>(DeviceCMYK + TrimBox/BleedBox + 零 RGB 檢查)"]:::stage4Style
-        BLEED --> GATE --> CMYK
+    subgraph S4["階段 4：CMYK PDF/X-1a 轉檔與體檢 (export_cmyk_pdf.py)"]
+        CMYK["Ghostscript PDF/X-1a + pikepdf 自動體檢<br/>(DeviceCMYK + 100% K + TrimBox/BleedBox + 零 RGB)"]:::stage4Style
     end
 
     subgraph Deliverables["最終印刷交付產物"]
@@ -66,17 +63,15 @@ flowchart TD
     INS --> QR
     LOGO --> LAY
     QR --> LAY
-    OUTL --> BLEED
-    GATE --> OUT_SVG
+    FIN --> OUT_SVG
+    FIN --> CMYK
     CMYK --> OUT_PDF
 ```
 
-1. **高解析把關與 QR 解碼**：若聊天平台上傳的圖片被自動壓縮（例如寬度僅 400 px），Agent 會立即停止並請您提供本機高解析原圖路徑，避免小字與 QR Code 失真。
-2. **Logo 零字體模擬規範**：嚴禁以系統字體替代任何公司 Logo 或合作夥伴字標，一律透過 `vtracer` 從原圖描繪成無白縫的堆疊向量路徑。
-3. **跨平台文字全轉外框**：自動將所有 `<text>` 與 `<tspan>` 轉成貝茲曲線 `<path>`，任何系統或印刷廠開啟皆不缺字跑版。
-4. **滿版出血與裁切線**：預設向外延伸 **3 mm** 出血並繪製四角裁切線（皆可透過對話參數調整或關閉）。
-5. **CMYK PDF/X-1a 與自動體檢（`export_cmyk_pdf.py`）**：轉為 PDF 1.3 `DeviceCMYK`（無 Chrome 時自動改用 `cairosvg` 備援），將四色黑正規化為純黑 `100% K`，寫入 `TrimBox` / `BleedBox`，並以 `pikepdf` 檢查 `OutputIntents`、零字體、零 RGB 與零未扁平化 `/SMask`（無需 Java 環境）。
-6. **免瀏覽器預覽渲染（`render_preview.py`）**：透過 `resvg-py` 跨平台將 SVG 渲染為 PNG 進行視覺與 QR Code 掃描驗證。
+1. **高解析把關與 QR 解碼（`inspect_image.py`）**：確認像素尺寸並以 OpenCV 解碼 QR Code；若圖片遭聊天室壓縮或屬寫實照片，Agent 會立即停止並提醒使用者。
+2. **Logo 零字體模擬規範（`trace_region.py`）**：嚴禁以系統字體替代任何公司 Logo 或合作夥伴字標，一律透過 `vtracer` 描繪成無白縫的堆疊向量路徑；QR Code 採 90° 銳利方格。
+3. **一站式轉外框、出血與視覺/QR 把關（`finalize_svg.py` + `outline_svg_text.py`）**：單次指令自動完成文字全轉外框（無中文字型時自動快取開源 Noto Sans CJK）、延伸 `3 mm` 滿版出血與四角裁切線，並以 `resvg-py` 渲染預覽圖與驗證 QR Code，通過後才進到轉 PDF 階段。
+4. **CMYK PDF/X-1a 與自動體檢（`export_cmyk_pdf.py`）**：轉為 PDF 1.3 `DeviceCMYK`（語系優先自動選區域 ICC，無 Chrome 時改用 `cairosvg` 備援），將四色黑正規化為純黑 `100% K`，寫入 `TrimBox` / `BleedBox`，並以 `pikepdf` 驗證 `OutputIntents`、零字體、零 RGB、零 `/SMask`、TAC 與極細線。
 
 ---
 
@@ -95,10 +90,9 @@ raster-to-print/
 │       └── scripts/
 │           ├── inspect_image.py         # 原圖解析度檢查、分段裁切與 QR 解碼
 │           ├── trace_region.py          # VTracer Logo 描圖與銳利 QR 方塊擷取
-│           ├── outline_svg_text.py      # 跨平台文字轉外框 (FontTools + HarfBuzz)
-│           ├── prepare_bleed_svg.py     # 滿版出血延伸與四角裁切線
-│           ├── export_cmyk_pdf.py       # Ghostscript CMYK PDF/X-1a 轉檔與 Preflight 檢查
-│           └── render_preview.py        # 免瀏覽器 SVG 轉 PNG 預覽 (resvg-py)
+│           ├── outline_svg_text.py      # 跨平台文字轉外框引擎 (FontTools + HarfBuzz)
+│           ├── finalize_svg.py          # 一站式轉外框、出血裁切線與 resvg-py 預覽把關
+│           └── export_cmyk_pdf.py       # Ghostscript CMYK PDF/X-1a 轉檔與 Preflight 檢查
 ├── LICENSE
 ├── README.md
 ├── README.zh-TW.md

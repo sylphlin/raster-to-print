@@ -1,4 +1,4 @@
-"""Trace a solid-color or dark region from a raster image into a vector SVG path."""
+"""Trace a logo or QR region from a raster image into pure vector SVG <path> elements."""
 
 import argparse
 import re
@@ -15,7 +15,6 @@ def build_mask(arr: np.ndarray, mode: str) -> np.ndarray:
         return (gray < 110).astype(np.float32)
     if mode == "blue-cyan":
         return ((b - r) > 50).astype(np.float32)
-    # Default: non-white foreground
     gray = 0.299 * r + 0.587 * g + 0.114 * b
     return (gray < 235).astype(np.float32)
 
@@ -54,31 +53,8 @@ def trace_contours_to_svg(
     return f'<path d="{"".join(paths)}" fill="{fill}" fill-rule="evenodd"/>'
 
 
-def is_photographic(crop: Image.Image) -> tuple[bool, float]:
-    """Return (True, flat_ratio) if a region looks continuous-tone / photographic."""
-    thumb = crop.convert("RGB")
-    thumb.thumbnail((256, 256))
-    arr = np.array(thumb, dtype=np.int16)
-    dx = np.max(np.abs(arr[:, 1:, :] - arr[:, :-1, :]), axis=2)
-    dy = np.max(np.abs(arr[1:, :, :] - arr[:-1, :, :]), axis=2)
-    flat_ratio = float((np.mean(dx <= 4) + np.mean(dy <= 4)) / 2.0)
-    return flat_ratio < 0.35, flat_ratio
-
-
-def trace_vtracer(
-    crop: Image.Image,
-    offset_x: int,
-    offset_y: int,
-    max_colors: int,
-    force_trace: bool = False,
-) -> str:
+def trace_vtracer(crop: Image.Image, offset_x: int, offset_y: int, max_colors: int) -> str:
     """Trace a logo using vtracer stacked spline clustering with transparent background."""
-    is_photo, flat_ratio = is_photographic(crop)
-    if is_photo and not force_trace:
-        raise SystemExit(
-            f"[Blocked] Region appears photographic / continuous-tone (flat-region ratio: {flat_ratio:.1%} < 35%). "
-            "Do not vectorize photos; embed the high-res raster crop after user confirmation or pass --force-trace."
-        )
     import vtracer
 
     arr = np.array(crop.convert("RGB"), dtype=np.float32)
@@ -119,14 +95,13 @@ def trace_region(
     tolerance: float,
     smooth: bool,
     max_colors: int = 8,
-    force_trace: bool = False,
 ) -> str:
-    """Extract contours from the cropped region and format as SVG <path> elements."""
+    """Extract vector paths from the cropped image region."""
     Image.MAX_IMAGE_PIXELS = None
     img = Image.open(image_path).convert("RGB")
     crop = img.crop((x, y, x + w, y + h))
     if mode == "vtracer":
-        return trace_vtracer(crop, x, y, max_colors, force_trace)
+        return trace_vtracer(crop, x, y, max_colors)
     arr = np.array(crop, dtype=np.float32)
     mask = build_mask(arr, mode)
     return trace_contours_to_svg(mask, x, y, fill, tolerance, smooth)
@@ -145,10 +120,9 @@ def main() -> None:
         default="dark",
     )
     parser.add_argument("--fill", default="#111111", help="SVG fill color (single-color modes)")
-    parser.add_argument("--colors", type=int, default=8, help="Max quantized colors for multicolor mode")
+    parser.add_argument("--colors", type=int, default=8, help="Max quantized colors for vtracer mode")
     parser.add_argument("--tolerance", type=float, default=0.5, help="Polygon simplification tolerance")
     parser.add_argument("--smooth", action="store_true", help="Use quadratic Bezier smoothing")
-    parser.add_argument("--force-trace", action="store_true", help="Override photographic region guard")
     args = parser.parse_args()
 
     print(
@@ -163,7 +137,6 @@ def main() -> None:
             args.tolerance,
             args.smooth,
             args.colors,
-            args.force_trace,
         )
     )
 
