@@ -137,16 +137,17 @@ Operate **`raster-to-print`** directly through natural language prompts or `/ras
 
 Running `/raster-to-print @poster_highres.png` without extra flags uses the following defaults:
 
-| Setting | Default Value | Override Example |
+| Setting | Default Value | Supported Options |
 | :--- | :--- | :--- |
-| **Output Formats** | Outlined Bleed SVG + CMYK PDF/X-1a (`SVG + PDF`) | `Output: SVG` |
-| **Text Outlining** | Enabled (`0` `<text>` elements remaining) | — |
-| **Logo & QR Tracing** | `vtracer` stacked splines for logos; sharp 90° polygons for QR | — |
-| **Full Bleed** | `3 mm` on all 4 sides | `Bleed: 10mm` or `Bleed: 0mm` |
-| **Corner Crop Marks** | Enabled (`layer-crop-marks`, outside bleed) | `Crop marks: off` |
-| **Print Region / ICC** | `auto` (locale-first: Asia `JapanColor2011`/`2001`, EU `FOGRA39`, NA `GRACoL`) | `Region: eu` or `ICC: CoatedFOGRA39` |
-| **PDF Page Boxes** | `TrimBox` + `BleedBox` written automatically | — |
-| **PDF Preflight** | Enabled (verifies 0 fonts and 0 `DeviceRGB`) | — |
+| **Output Formats** | `SVG + PDF` (Outlined Bleed SVG + CMYK PDF/X-1a) | `SVG + PDF`, `SVG`, `PDF` |
+| **Text Outlining** | Enabled (`0` `<text>` elements remaining) | Always on |
+| **Logo & QR Tracing** | `vtracer` stacked splines for logos; sharp 90° polygons for QR | Always on (`--force-trace` for edge cases) |
+| **Photographic Guard** | Block full photos; ask before embedding local photos (never vectorized) | Automatic detection + user confirmation |
+| **Full Bleed** | `3 mm` on all 4 sides | Any mm value (e.g., `0mm`, `3mm`, `5mm`, `10mm`) |
+| **Corner Crop Marks** | Enabled (`layer-crop-marks`, outside bleed) | `on`, `off` |
+| **Print Region / ICC** | `auto` (locale-first: Asia `JapanColor`, EU `FOGRA39`, NA `GRACoL`) | `auto`, `asia`, `eu`, `na`, or custom `.icc` path |
+| **PDF Page Boxes** | `TrimBox` + `BleedBox` written automatically | Always on |
+| **PDF Preflight** | Enabled (PDF 1.3, `OutputIntents`, 0 fonts, 0 RGB, 0 `/SMask`, `100% K`, TAC & hairline checks) | Always on |
 
 ### Scenario 1: One-Line Quick Print (All Defaults)
 

@@ -27,7 +27,8 @@ uv run --with pillow --with numpy --with opencv-python-headless \
 ```
 
 - Chat platforms often downscale uploaded images (for example, to ~400 px width). If the image is too small to read body text or decode QR codes clearly, stop and ask the user for the local file path to the original high-resolution image.
-- If `inspect_image.py` outputs `[Suitability WARNING]` (photographic / continuous-tone image), stop and inform the user that photographic images are not suitable for raster-to-vector print conversion.
+- If `inspect_image.py` outputs `[Suitability WARNING]` (full photographic / continuous-tone image), stop immediately and inform the user that photographic images are not suitable for raster-to-vector print conversion.
+- If the overall layout is vector-friendly (`Vector Suitability: OK`) but contains local photographic regions (such as speaker portraits or product photos), do NOT trace those regions with `vtracer` (`trace_region.py` will block them). Ask the user whether to embed the high-resolution cropped photo(s) as raster `<image>` layers (noting their effective DPI at print size) or abort/replace them.
 
 ### Step 2: Inspect Crops
 

@@ -93,16 +93,17 @@ agy plugin install https://github.com/sylphlin/raster-to-print
 
 `/raster-to-print @poster_highres.png` 실행 시 아래 기본값이 자동 적용됩니다:
 
-| 항목 | 기본값 | 재정의 예시 |
+| 항목 | 기본값 | 지원 옵션 |
 | :--- | :--- | :--- |
-| **출력 형식** | 아웃라인 도련 SVG + CMYK PDF/X-1a (`SVG + PDF`) | `출력: SVG` |
-| **텍스트 아웃라인** | 활성화 (남은 `<text>` 태그 `0`개) | — |
-| **로고 / QR 트레이싱** | 로고는 `vtracer` 스플라인, QR은 90° 직각 폴리곤 | — |
-| **도련 (Bleed)** | 상하좌우 **`3 mm`** | `도련: 10mm` / `0mm` |
-| **코너 재단선** | 활성화 (`layer-crop-marks` 레이어) | `재단선: 끄기` |
-| **지역 / ICC 표준** | `auto` (로케일 우선: 아시아 `JapanColor`, 유럽 `FOGRA39`, 북미 `GRACoL`) | `지역: eu` / `ICC: CoatedFOGRA39` |
-| **PDF 페이지 박스** | `TrimBox` 및 `BleedBox` 자동 기록 | — |
-| **프리플라이트 검사** | 활성화 (폰트 0개, `DeviceRGB` 0개 검증) | — |
+| **출력 형식** | `SVG + PDF` (아웃라인 도련 SVG + CMYK PDF/X-1a) | `SVG + PDF`, `SVG`, `PDF` |
+| **텍스트 아웃라인** | 활성화 (남은 `<text>` 태그 `0`개) | 항상 활성화 |
+| **로고 / QR 트레이싱** | 로고는 `vtracer` 스플라인, QR은 90° 직각 폴리곤 | 항상 활성화 (예외 시 `--force-trace`) |
+| **사진 콘텐츠 보호** | 전체 사진은 즉시 차단; 부분 사진은 벡터화하지 않고 고해상도 임베드 여부 확인 | 자동 감지 + 사용자 확인 |
+| **도련 (Bleed)** | 상하좌우 **`3 mm`** | 임의의 mm 값 (`0mm`, `3mm`, `5mm`, `10mm` 등) |
+| **코너 재단선** | 활성화 (`layer-crop-marks` 레이어) | `on`, `off` |
+| **지역 / ICC 표준** | `auto` (로케일 우선: 아시아 `JapanColor`, 유럽 `FOGRA39`, 북미 `GRACoL`) | `auto`, `asia`, `eu`, `na` 또는 사용자 지정 `.icc` 경로 |
+| **PDF 페이지 박스** | `TrimBox` 및 `BleedBox` 자동 기록 | 항상 활성화 |
+| **프리플라이트 검사** | 활성화 (PDF 1.3, `OutputIntents`, 폰트 0, RGB 0, `/SMask` 0, `100% K`, TAC 및 세선 검사) | 항상 활성화 |
 
 ### 시나리오 1: 한 줄 빠른 변환 (전체 기본값 적용)
 

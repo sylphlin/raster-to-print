@@ -54,13 +54,31 @@ def trace_contours_to_svg(
     return f'<path d="{"".join(paths)}" fill="{fill}" fill-rule="evenodd"/>'
 
 
+def is_photographic(crop: Image.Image) -> tuple[bool, float]:
+    """Return (True, flat_ratio) if a region looks continuous-tone / photographic."""
+    thumb = crop.convert("RGB")
+    thumb.thumbnail((256, 256))
+    arr = np.array(thumb, dtype=np.int16)
+    dx = np.max(np.abs(arr[:, 1:, :] - arr[:, :-1, :]), axis=2)
+    dy = np.max(np.abs(arr[1:, :, :] - arr[:-1, :, :]), axis=2)
+    flat_ratio = float((np.mean(dx <= 4) + np.mean(dy <= 4)) / 2.0)
+    return flat_ratio < 0.35, flat_ratio
+
+
 def trace_vtracer(
     crop: Image.Image,
     offset_x: int,
     offset_y: int,
     max_colors: int,
+    force_trace: bool = False,
 ) -> str:
     """Trace a logo using vtracer stacked spline clustering with transparent background."""
+    is_photo, flat_ratio = is_photographic(crop)
+    if is_photo and not force_trace:
+        raise SystemExit(
+            f"[Blocked] Region appears photographic / continuous-tone (flat-region ratio: {flat_ratio:.1%} < 35%). "
+            "Do not vectorize photos; embed the high-res raster crop after user confirmation or pass --force-trace."
+        )
     import vtracer
 
     arr = np.array(crop.convert("RGB"), dtype=np.float32)
@@ -101,13 +119,14 @@ def trace_region(
     tolerance: float,
     smooth: bool,
     max_colors: int = 8,
+    force_trace: bool = False,
 ) -> str:
     """Extract contours from the cropped region and format as SVG <path> elements."""
     Image.MAX_IMAGE_PIXELS = None
     img = Image.open(image_path).convert("RGB")
     crop = img.crop((x, y, x + w, y + h))
     if mode == "vtracer":
-        return trace_vtracer(crop, x, y, max_colors)
+        return trace_vtracer(crop, x, y, max_colors, force_trace)
     arr = np.array(crop, dtype=np.float32)
     mask = build_mask(arr, mode)
     return trace_contours_to_svg(mask, x, y, fill, tolerance, smooth)
@@ -129,6 +148,7 @@ def main() -> None:
     parser.add_argument("--colors", type=int, default=8, help="Max quantized colors for multicolor mode")
     parser.add_argument("--tolerance", type=float, default=0.5, help="Polygon simplification tolerance")
     parser.add_argument("--smooth", action="store_true", help="Use quadratic Bezier smoothing")
+    parser.add_argument("--force-trace", action="store_true", help="Override photographic region guard")
     args = parser.parse_args()
 
     print(
@@ -143,6 +163,7 @@ def main() -> None:
             args.tolerance,
             args.smooth,
             args.colors,
+            args.force_trace,
         )
     )
 

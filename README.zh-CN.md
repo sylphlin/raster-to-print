@@ -104,16 +104,17 @@ agy plugin install https://github.com/sylphlin/raster-to-print
 
 直接运行 `/raster-to-print @poster_highres.png` 时，会自动应用以下默认配置：
 
-| 项目 | 默认值 | 覆盖示例 |
+| 项目 | 默认值 | 可支持选项 |
 | :--- | :--- | :--- |
-| **输出格式** | 全转曲含出血 SVG + CMYK PDF/X-1a（`SVG + PDF`） | `输出: SVG` |
-| **文字转曲** | 开启（剩余 `<text>` 标签数：`0`） | — |
-| **Logo / QR 描绘** | Logo 采用 `vtracer` 无白缝曲线；QR 采用 90° 锐利方块 | — |
-| **满版出血** | 四周各 **`3 mm`** | `出血: 10mm` 或 `出血: 0mm` |
-| **四角裁切线** | 开启（独立图层 `layer-crop-marks`，位于出血区外侧） | `裁切线: 关闭` |
-| **区域 / ICC 标准** | `auto`（语系优先：亚洲 `JapanColor2011`/`2001`、欧洲 `FOGRA39`、北美 `GRACoL`） | `地区: 欧洲` 或 `ICC: CoatedFOGRA39` |
-| **PDF 页面框** | 自动写入 `TrimBox` 与 `BleedBox` | — |
-| **印前体检（Preflight）** | 开启（自动验证零字体与零 `DeviceRGB` 残留） | — |
+| **输出格式** | `SVG + PDF`（全转曲含出血 SVG + CMYK PDF/X-1a） | `SVG + PDF`、`SVG`、`PDF` |
+| **文字转曲** | 开启（剩余 `<text>` 标签数：`0`） | 默认强制启用 |
+| **Logo / QR 描绘** | Logo 采用 `vtracer` 无白缝曲线；QR 采用 90° 锐利方块 | 默认启用（特殊图标可加 `--force-trace`） |
+| **写实照片防护** | 整张写实图直接阻挡；局部小照片禁止转矢量，询问是否裁剪高分辨率位图嵌入 | 自动检测 + 混合版面交互确认 |
+| **满版出血** | 四周各 **`3 mm`** | 任意 mm 数值（如 `0mm`、`3mm`、`5mm`、`10mm`） |
+| **四角裁切线** | 开启（独立图层 `layer-crop-marks`，位于出血区外侧） | `开启 (on)`、`关闭 (off)` |
+| **区域 / ICC 标准** | `auto`（语系优先：亚洲 `JapanColor`、欧洲 `FOGRA39`、北美 `GRACoL`） | `auto`、`asia`、`eu`、`na` 或自定义 `.icc` 路径 |
+| **PDF 页面框** | 自动写入 `TrimBox` 与 `BleedBox` | 默认强制写入 |
+| **印前体检（Preflight）** | 开启（PDF 1.3、`OutputIntents`、0 字体、0 RGB、0 `/SMask`、`100% K`、TAC 与极细线检查） | 默认强制检查 |
 
 ### 场景 1：一行快速出图（全部默认）
 

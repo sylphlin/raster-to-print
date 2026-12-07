@@ -93,16 +93,17 @@ agy plugin install https://github.com/sylphlin/raster-to-print
 
 `/raster-to-print @poster_highres.png` を実行すると、以下のデフォルト設定が適用されます：
 
-| 項目 | デフォルト値 | 上書き例 |
+| 項目 | デフォルト値 | 対応オプション |
 | :--- | :--- | :--- |
-| **出力形式** | アウトライン済み SVG + CMYK PDF/X-1a（`SVG + PDF`） | `出力: SVG` |
-| **文字アウトライン** | 有効（残存 `<text>` 要素：`0`） | — |
-| **ロゴ / QR トレース** | ロゴは `vtracer` スプライン；QR は 90° シャープポリゴン | — |
-| **塗り足し（Bleed）** | 上下左右 **`3 mm`** | `塗り足し: 10mm` / `0mm` |
-| **コーナートンボ** | 有効（`layer-crop-marks` レイヤー） | `トンボ: なし` |
-| **地域 / ICC 規格** | `auto`（ロケール優先：アジア `JapanColor`、欧州 `FOGRA39`、北米 `GRACoL`） | `地域: eu` / `ICC: CoatedFOGRA39` |
-| **PDF ボックス** | `TrimBox` と `BleedBox` を自動設定 | — |
-| **プリフライト検査** | 有効（フォント 0・`DeviceRGB` 0 を自動検証） | — |
+| **出力形式** | `SVG + PDF`（アウトライン SVG + CMYK PDF/X-1a） | `SVG + PDF`、`SVG`、`PDF` |
+| **文字アウトライン** | 有効（残存 `<text>` 要素：`0`） | 常時有効 |
+| **ロゴ / QR トレース** | ロゴは `vtracer` スプライン；QR は 90° シャープポリゴン | 常時有効（例外時は `--force-trace`） |
+| **写真・連続調ガード** | 全面写真は即時ブロック；部分写真はベクター化せず高解像度埋め込みを確認 | 自動検出 + ユーザー確認 |
+| **塗り足し（Bleed）** | 上下左右 **`3 mm`** | 任意の mm 値（`0mm`、`3mm`、`5mm`、`10mm` 等） |
+| **コーナートンボ** | 有効（`layer-crop-marks` レイヤー） | `on`、`off` |
+| **地域 / ICC 規格** | `auto`（ロケール優先：アジア `JapanColor`、欧州 `FOGRA39`、北米 `GRACoL`） | `auto`、`asia`、`eu`、`na`、または `.icc` パス指定 |
+| **PDF ボックス** | `TrimBox` と `BleedBox` を自動設定 | 常時有効 |
+| **プリフライト検査** | 有効（PDF 1.3、`OutputIntents`、フォント 0、RGB 0、`/SMask` 0、`100% K`、TAC・極細線検査） | 常時有効 |
 
 ### シナリオ 1：ワンライン高速変換（すべてデフォルト）
 
