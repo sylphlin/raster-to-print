@@ -131,25 +131,31 @@ agy plugin install https://github.com/sylphlin/raster-to-print
 
 Operate **`raster-to-print`** directly through natural language prompts or `/raster-to-print` in Antigravity. Text outlining, accurate logo/QR tracing, `3 mm` bleed, corner crop marks, and Asia CMYK PDF/X-1a (`Japan Color 2001 Coated` with `TrimBox`/`BleedBox`) are all **enabled by default**—you only need to specify overrides when your print job requires different settings.
 
-### Scenario 1: Standard Commercial Print Conversion (All Defaults)
+### Scenario 1: One-Line Quick Print (All Defaults)
+
+```text
+/raster-to-print @poster_highres.png
+```
+
+### Scenario 2: Explicit Print Options
 
 ```text
 /raster-to-print Source: @poster_highres.png, Bleed: 3mm, Output: SVG + PDF
 ```
 
-### Scenario 2: Outlined Print SVG Only (For Illustrator Editing)
+### Scenario 3: Outlined Print SVG Only (For Illustrator Editing)
 
 ```text
 /raster-to-print Source: @poster_highres.png, Output: SVG
 ```
 
-### Scenario 3: Large-Format Banner (Custom Bleed & No Crop Marks)
+### Scenario 4: Large-Format Banner (Custom Bleed & No Crop Marks)
 
 ```text
 /raster-to-print Source: @rollup_banner.png, Bleed: 10mm, Crop marks: off
 ```
 
-### Scenario 4: European Print Standard (`Coated FOGRA39`)
+### Scenario 5: European Print Standard (`Coated FOGRA39`)
 
 ```text
 /raster-to-print Source: @poster_highres.png, ICC: CoatedFOGRA39

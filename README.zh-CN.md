@@ -99,25 +99,31 @@ agy plugin install https://github.com/sylphlin/raster-to-print
 
 在 Antigravity 中直接通过自然语言对话或 `/raster-to-print` 即可触发完整流程（**文字全转曲、Logo/QR 原图描绘、3 mm 出血、四角裁切线与亚洲 CMYK PDF/X-1a 均为默认开启**）：
 
-### 场景 1：标准商业印刷转档（全部默认）
+### 场景 1：一行快速出图（全部默认）
+
+```text
+/raster-to-print @poster_highres.png
+```
+
+### 场景 2：明确指定输出参数
 
 ```text
 /raster-to-print 原图: @poster_highres.png, 出血: 3mm, 输出: SVG + PDF
 ```
 
-### 场景 2：仅导出全转曲 SVG（供 Illustrator 微调）
+### 场景 3：仅导出全转曲 SVG（供 Illustrator 微调）
 
 ```text
 /raster-to-print 原图: @poster_highres.png, 输出: SVG
 ```
 
-### 场景 3：大型展架 / 易拉宝（自定义出血、关闭裁切线）
+### 场景 4：大型展架 / 易拉宝（自定义出血、关闭裁切线）
 
 ```text
 /raster-to-print 原图: @rollup_banner.png, 出血: 10mm, 裁切线: 关闭
 ```
 
-### 场景 4：欧洲印刷标准（使用 `Coated FOGRA39`）
+### 场景 5：欧洲印刷标准（使用 `Coated FOGRA39`）
 
 ```text
 /raster-to-print 原图: @poster_highres.png, ICC: CoatedFOGRA39

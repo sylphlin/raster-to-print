@@ -89,25 +89,31 @@ agy plugin install https://github.com/sylphlin/raster-to-print
 
 텍스트 아웃라인, 로고/QR 트레이싱, 3 mm 도련, 재단선, CMYK PDF/X-1a(Japan Color 2001 Coated)는 **모두 기본 활성화**되어 있으므로 변경할 옵션만 지정하면 됩니다.
 
-### 시나리오 1: 표준 인쇄 변환 (기본값 적용)
+### 시나리오 1: 한 줄 빠른 변환 (전체 기본값 적용)
+
+```text
+/raster-to-print @poster_highres.png
+```
+
+### 시나리오 2: 출력 옵션 명시 지정
 
 ```text
 /raster-to-print 원본: @poster_highres.png, 도련: 3mm, 출력: SVG + PDF
 ```
 
-### 시나리오 2: 인쇄용 SVG만 내보내기 (Illustrator 편집용)
+### 시나리오 3: 인쇄용 SVG만 내보내기 (Illustrator 편집용)
 
 ```text
 /raster-to-print 원본: @poster_highres.png, 출력: SVG
 ```
 
-### 시나리오 3: 대형 배너 (사용자 지정 도련, 재단선 제외)
+### 시나리오 4: 대형 배너 (사용자 지정 도련, 재단선 제외)
 
 ```text
 /raster-to-print 원본: @rollup_banner.png, 도련: 10mm, 재단선: 끄기
 ```
 
-### 시나리오 4: 유럽 인쇄 표준 (`Coated FOGRA39`)
+### 시나리오 5: 유럽 인쇄 표준 (`Coated FOGRA39`)
 
 ```text
 /raster-to-print 원본: @poster_highres.png, ICC: CoatedFOGRA39

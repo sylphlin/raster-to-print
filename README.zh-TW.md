@@ -131,25 +131,31 @@ agy plugin install https://github.com/sylphlin/raster-to-print
 
 在 Antigravity 中直接透過自然語言對話或 `/raster-to-print` 即可觸發完整流程。**文字全轉外框、Logo 與 QR Code 原圖描繪、3 mm 滿版出血、四角裁切線，以及亞洲 CMYK PDF/X-1a（`Japan Color 2001 Coated` + `TrimBox`/`BleedBox`）皆為內建預設值**，僅在需要調整規格時才需額外指定：
 
-### 情境 1：標準商業印刷轉檔（套用全部預設值）
+### 情境 1：一行快速出圖（套用全部預設值）
+
+```text
+/raster-to-print @poster_highres.png
+```
+
+### 情境 2：明確指定輸出參數
 
 ```text
 /raster-to-print 原圖: @poster_highres.png, 出血: 3mm, 輸出: SVG + PDF
 ```
 
-### 情境 2：僅產出全外框印刷 SVG（供 Illustrator 微調）
+### 情境 3：僅產出全外框印刷 SVG（供 Illustrator 微調）
 
 ```text
 /raster-to-print 原圖: @poster_highres.png, 輸出: SVG
 ```
 
-### 情境 3：大型展架 / 易拉寶（自訂出血寬度、關閉裁切線）
+### 情境 4：大型展架 / 易拉寶（自訂出血寬度、關閉裁切線）
 
 ```text
 /raster-to-print 原圖: @rollup_banner.png, 出血: 10mm, 裁切線: 關閉
 ```
 
-### 情境 4：歐洲印刷標準（使用 `Coated FOGRA39`）
+### 情境 5：歐洲印刷標準（使用 `Coated FOGRA39`）
 
 ```text
 /raster-to-print 原圖: @poster_highres.png, ICC: CoatedFOGRA39

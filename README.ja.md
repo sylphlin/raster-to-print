@@ -89,25 +89,31 @@ agy plugin install https://github.com/sylphlin/raster-to-print
 
 文字のアウトライン化、ロゴ／QR トレース、3 mm 塗り足し、トンボ、CMYK PDF/X-1a（Japan Color 2001 Coated）は**すべてデフォルトで有効**です。変更したい項目のみ指定してください。
 
-### シナリオ 1：標準印刷データ変換（デフォルト設定）
+### シナリオ 1：ワンライン高速変換（すべてデフォルト）
+
+```text
+/raster-to-print @poster_highres.png
+```
+
+### シナリオ 2：出力パラメータを明示指定
 
 ```text
 /raster-to-print 元画像: @poster_highres.png, 塗り足し: 3mm, 出力: SVG + PDF
 ```
 
-### シナリオ 2：印刷用 SVG のみ出力（Illustrator 編集用）
+### シナリオ 3：印刷用 SVG のみ出力（Illustrator 編集用）
 
 ```text
 /raster-to-print 元画像: @poster_highres.png, 出力: SVG
 ```
 
-### シナリオ 3：大型バナー（カスタム塗り足し・トンボなし）
+### シナリオ 4：大型バナー（カスタム塗り足し・トンボなし）
 
 ```text
 /raster-to-print 元画像: @rollup_banner.png, 塗り足し: 10mm, トンボ: なし
 ```
 
-### シナリオ 4：欧州印刷規格（`Coated FOGRA39`）
+### シナリオ 5：欧州印刷規格（`Coated FOGRA39`）
 
 ```text
 /raster-to-print 元画像: @poster_highres.png, ICC: CoatedFOGRA39
