@@ -74,7 +74,8 @@ flowchart TD
 2. **Logo 零字體模擬規範**：嚴禁以系統字體替代任何公司 Logo 或合作夥伴字標，一律透過 `vtracer` 從原圖描繪成無白縫的堆疊向量路徑。
 3. **跨平台文字全轉外框**：自動將所有 `<text>` 與 `<tspan>` 轉成貝茲曲線 `<path>`，任何系統或印刷廠開啟皆不缺字跑版。
 4. **滿版出血與裁切線**：預設向外延伸 **3 mm** 出血並繪製四角裁切線（皆可透過對話參數調整或關閉）。
-5. **CMYK PDF/X-1a 與自動體檢**：轉為 PDF 1.3 `DeviceCMYK`（預設亞洲 `Japan Color 2001 Coated`），寫入 `TrimBox` / `BleedBox`，並自動檢查零字體與零 RGB 殘留。
+5. **CMYK PDF/X-1a 與自動體檢（`export_cmyk_pdf.py`）**：轉為 PDF 1.3 `DeviceCMYK`（無 Chrome 時自動改用 `cairosvg` 備援），將四色黑正規化為純黑 `100% K`，寫入 `TrimBox` / `BleedBox`，並以 `pikepdf` 檢查 `OutputIntents`、零字體、零 RGB 與零未扁平化 `/SMask`（無需 Java 環境）。
+6. **免瀏覽器預覽渲染（`render_preview.py`）**：透過 `resvg-py` 跨平台將 SVG 渲染為 PNG 進行視覺與 QR Code 掃描驗證。
 
 ---
 
@@ -95,7 +96,8 @@ raster-to-print/
 │           ├── trace_region.py          # VTracer Logo 描圖與銳利 QR 方塊擷取
 │           ├── outline_svg_text.py      # 跨平台文字轉外框 (FontTools + HarfBuzz)
 │           ├── prepare_bleed_svg.py     # 滿版出血延伸與四角裁切線
-│           └── export_cmyk_pdf.py       # Ghostscript CMYK PDF/X-1a 轉檔與 Preflight 檢查
+│           ├── export_cmyk_pdf.py       # Ghostscript CMYK PDF/X-1a 轉檔與 Preflight 檢查
+│           └── render_preview.py        # 免瀏覽器 SVG 轉 PNG 預覽 (resvg-py)
 ├── LICENSE
 ├── README.md
 ├── README.zh-TW.md
@@ -117,7 +119,7 @@ agy plugin install https://github.com/sylphlin/raster-to-print
 ### 2. 環境需求
 
 - **[uv](https://docs.astral.sh/uv/)**：執行時會自動載入所需的 Python 套件（`vtracer` 具預編譯套件，**不需安裝 Rust**）。
-- **Google Chrome / Chromium**：用於無頭渲染預覽與向量 PDF 轉檔。
+- **Google Chrome / Chromium** *(選配；無瀏覽器環境時 PDF 轉檔自動改用 `cairosvg`，PNG 預覽直接使用 `resvg-py`)*。
 - **Ghostscript + ICC Profiles** *(選配，僅匯出 CMYK PDF/X-1a 時需要)*：
   - **Linux (Debian/Ubuntu)**：`sudo apt-get install -y ghostscript icc-profiles`
   - **macOS**：`brew install ghostscript`

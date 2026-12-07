@@ -74,7 +74,8 @@ flowchart TD
 2. **Zero-Font-Approximation Logo Policy (`trace_region.py`)**: Never recreates company logos or partner marks with system fonts. Uses `vtracer` stacked spline clustering for logos (eliminating seams between adjacent colors) and crisp straight polygons for QR code modules.
 3. **Cross-Platform Text Outlining (`outline_svg_text.py`)**: Converts every `<text>` and `<tspan>` element into Bezier `<path>` curves using `fonttools` + `uharfbuzz`, so the SVG opens identically on any OS or print RIP without font installation.
 4. **Configurable Bleed & Crop Marks (`prepare_bleed_svg.py`)**: Extends background fills into the bleed area (default `3 mm`, adjustable) and adds optional corner trim marks outside the bleed zone.
-5. **CMYK PDF/X-1a & Automated Preflight (`export_cmyk_pdf.py`)**: Converts to PDF 1.3 `DeviceCMYK` using Ghostscript and an ICC profile (defaults to Asia `JapanColor2001Coated`), writes `TrimBox` and `BleedBox` via `pikepdf`, and verifies zero fonts and zero RGB operators remain.
+5. **CMYK PDF/X-1a & Automated Preflight (`export_cmyk_pdf.py`)**: Converts to PDF 1.3 `DeviceCMYK` using Ghostscript and an ICC profile (with `cairosvg` fallback if Chrome is absent), normalizes rich-black to pure `100% K`, writes `TrimBox` and `BleedBox` via `pikepdf`, and verifies `OutputIntents`, `0` fonts, `0` RGB operators, and `0` unflattened `/SMask` transparencies.
+6. **Browser-Free Preview Rendering (`render_preview.py`)**: Renders the final bleed SVG to PNG via `resvg-py` (no Chrome required) for visual and QR code verification.
 
 ---
 
@@ -95,7 +96,8 @@ raster-to-print/
 │           ├── trace_region.py          # VTracer logo tracing and sharp QR module tracing
 │           ├── outline_svg_text.py      # Cross-platform text-to-path outlining (FontTools + HarfBuzz)
 │           ├── prepare_bleed_svg.py     # Print bleed extension and corner crop marks
-│           └── export_cmyk_pdf.py       # Ghostscript CMYK PDF/X-1a export and pikepdf preflight
+│           ├── export_cmyk_pdf.py       # Ghostscript CMYK PDF/X-1a export and pikepdf preflight
+│           └── render_preview.py        # Browser-free SVG-to-PNG preview via resvg-py
 ├── LICENSE
 ├── README.md
 ├── README.zh-TW.md
@@ -117,7 +119,7 @@ agy plugin install https://github.com/sylphlin/raster-to-print
 ### 2. Prerequisites
 
 - **[uv](https://docs.astral.sh/uv/)** (Python dependencies are loaded automatically on demand—no manual `pip install` or Rust compiler required).
-- **Google Chrome / Chromium** (for headless SVG-to-PDF rendering and visual verification).
+- **Google Chrome / Chromium** *(optional; `cairosvg` is used as a fallback for PDF export, and `resvg-py` handles PNG previews without a browser)*.
 - **Ghostscript + ICC Profiles** *(optional, required only for CMYK PDF/X-1a export)*:
   - **Linux (Debian/Ubuntu)**: `sudo apt-get install -y ghostscript icc-profiles`
   - **macOS**: `brew install ghostscript`

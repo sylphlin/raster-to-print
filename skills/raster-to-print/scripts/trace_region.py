@@ -54,51 +54,6 @@ def trace_contours_to_svg(
     return f'<path d="{"".join(paths)}" fill="{fill}" fill-rule="evenodd"/>'
 
 
-def trace_multicolor(
-    crop: Image.Image,
-    offset_x: int,
-    offset_y: int,
-    max_colors: int,
-    tolerance: float,
-    smooth: bool,
-) -> str:
-    """Quantize a multi-color logo (ignoring light background) and trace each color layer."""
-    arr = np.array(crop, dtype=np.float32)
-    # Sample border pixels to estimate background color
-    border = np.concatenate([arr[0, :], arr[-1, :], arr[:, 0], arr[:, -1]], axis=0)
-    bg_rgb = np.median(border, axis=0)
-    dist_to_bg = np.linalg.norm(arr - bg_rgb, axis=2)
-    fg_mask = dist_to_bg > 32.0
-    if not np.any(fg_mask):
-        return ""
-
-    # Quantize only foreground pixels so background shades do not consume palette slots
-    fg_pixels = np.clip(arr[fg_mask], 0, 255).astype(np.uint8)
-    fg_strip = Image.fromarray(fg_pixels.reshape(1, -1, 3), mode="RGB")
-    quant_strip = fg_strip.quantize(colors=max_colors, method=Image.Quantize.MEDIANCUT)
-    palette = quant_strip.getpalette() or []
-    used_indices = sorted(set(np.array(quant_strip).ravel().tolist()))
-    centers = np.array([palette[i * 3 : i * 3 + 3] for i in used_indices], dtype=np.float32)
-
-    # Assign every foreground pixel to its nearest quantized foreground color
-    fg_dists = np.linalg.norm(fg_pixels[:, None, :].astype(np.float32) - centers[None, :, :], axis=2)
-    nearest = np.argmin(fg_dists, axis=1)
-    label_map = np.full(arr.shape[:2], -1, dtype=np.int32)
-    label_map[fg_mask] = nearest
-
-    tags = []
-    for k, center in enumerate(centers):
-        layer_mask = label_map == k
-        if np.sum(layer_mask) < 25:
-            continue
-        r, g, b = int(center[0]), int(center[1]), int(center[2])
-        hex_color = f"#{r:02X}{g:02X}{b:02X}"
-        tag = trace_contours_to_svg(layer_mask, offset_x, offset_y, hex_color, tolerance, smooth)
-        if tag:
-            tags.append(tag)
-    return "\n    ".join(tags)
-
-
 def trace_vtracer(
     crop: Image.Image,
     offset_x: int,
@@ -153,8 +108,6 @@ def trace_region(
     crop = img.crop((x, y, x + w, y + h))
     if mode == "vtracer":
         return trace_vtracer(crop, x, y, max_colors)
-    if mode == "multicolor":
-        return trace_multicolor(crop, x, y, max_colors, tolerance, smooth)
     arr = np.array(crop, dtype=np.float32)
     mask = build_mask(arr, mode)
     return trace_contours_to_svg(mask, x, y, fill, tolerance, smooth)
@@ -169,7 +122,7 @@ def main() -> None:
     parser.add_argument("--h", type=int, required=True, help="Crop height")
     parser.add_argument(
         "--mode",
-        choices=["dark", "blue-cyan", "non-white", "multicolor", "vtracer"],
+        choices=["dark", "blue-cyan", "non-white", "vtracer"],
         default="dark",
     )
     parser.add_argument("--fill", default="#111111", help="SVG fill color (single-color modes)")

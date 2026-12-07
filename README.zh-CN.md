@@ -74,7 +74,8 @@ flowchart TD
 2. **Logo 零字体模拟规范**：严禁使用系统字体替代任何公司 Logo 或合作伙伴字标，统一通过 `vtracer` 从原图描绘为无白缝的堆叠矢量路径。
 3. **跨平台文字全转曲**：自动将所有 `<text>` 与 `<tspan>` 转为贝塞尔曲线 `<path>`，在任何系统或印刷 RIP 中打开均不会缺字跑版。
 4. **满版出血与裁切线**：默认向外延伸 **3 mm** 出血并绘制四角裁切线（均可通过对话参数调整或关闭）。
-5. **CMYK PDF/X-1a 与自动体检**：转为 PDF 1.3 `DeviceCMYK`（默认亚洲 `Japan Color 2001 Coated`），写入 `TrimBox` / `BleedBox`，并自动检查零字体与零 RGB 残留。
+5. **CMYK PDF/X-1a 与自动体检**：转为 PDF 1.3 `DeviceCMYK`（无 Chrome 时自动使用 `cairosvg` 备援），将四色黑规范化为纯黑 `100% K`，写入 `TrimBox` / `BleedBox`，并以 `pikepdf` 检查 `OutputIntents`、零字体、零 RGB 与零未扁平化 `/SMask`（无需 Java）。
+6. **免浏览器预览渲染（`render_preview.py`）**：通过 `resvg-py` 跨平台将 SVG 渲染为 PNG 进行视觉与 QR 扫描验证。
 
 ---
 
@@ -85,7 +86,7 @@ agy plugin install https://github.com/sylphlin/raster-to-print
 ```
 
 - **[uv](https://docs.astral.sh/uv/)**：运行时自动按需加载 Python 依赖（`vtracer` 提供预编译包，**无需安装 Rust**）。
-- **Google Chrome / Chromium**：用于无头渲染预览与矢量 PDF 转档。
+- **Google Chrome / Chromium** *(可选；无浏览器时 PDF 自动使用 `cairosvg` 备援，PNG 预览直接使用 `resvg-py`)*。
 - **Ghostscript + ICC Profiles** *(可选，仅导出 CMYK PDF/X-1a 时需要)*：
   - **Linux (Debian/Ubuntu)**：`sudo apt-get install -y ghostscript icc-profiles`
   - **macOS**：`brew install ghostscript`

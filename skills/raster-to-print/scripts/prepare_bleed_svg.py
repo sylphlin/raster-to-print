@@ -122,19 +122,29 @@ def add_bleed_and_marks(
 
     def expand_bg_rect(match: re.Match[str]) -> str:
         tag = match.group(0)
-        if f'width="{int(vw)}"' in tag or f'width="{vw}"' in tag:
-            if f'height="{int(vh)}"' in tag or f'height="{vh}"' in tag:
-                fill_m = re.search(r'fill="([^"]+)"', tag)
-                fill_attr = f'fill="{fill_m.group(1)}"' if fill_m else ""
-                return (
-                    f'<rect x="{bleed_x:.2f}" y="{bleed_y:.2f}" '
-                    f'width="{bleed_w:.2f}" height="{bleed_h:.2f}" {fill_attr}/>'
-                )
+        w_attr = re.search(r'\bwidth="([^"]+)"', tag)
+        h_attr = re.search(r'\bheight="([^"]+)"', tag)
+        x_attr = re.search(r'\bx="([^"]+)"', tag)
+        y_attr = re.search(r'\by="([^"]+)"', tag)
+        if not w_attr or not h_attr:
+            return tag
+        w_val, h_val = w_attr.group(1), h_attr.group(1)
+        x_val = float(x_attr.group(1)) if x_attr else 0.0
+        y_val = float(y_attr.group(1)) if y_attr else 0.0
+        is_full_w = w_val == "100%" or w_val in (str(int(vw)), str(vw))
+        is_full_h = h_val == "100%" or h_val in (str(int(vh)), str(vh))
+        if is_full_w and is_full_h and abs(x_val - vx) < 1e-3 and abs(y_val - vy) < 1e-3:
+            fill_m = re.search(r'\bfill="([^"]+)"', tag)
+            fill_attr = f'fill="{fill_m.group(1)}"' if fill_m else ""
+            return (
+                f'<rect x="{bleed_x:.2f}" y="{bleed_y:.2f}" '
+                f'width="{bleed_w:.2f}" height="{bleed_h:.2f}" {fill_attr}/>'
+            )
         return tag
 
     svg = re.sub(r"<rect\b[^>]*/>", expand_bg_rect, svg)
 
-    # Clip artwork to BleedBox and optionally add crop marks outside BleedBox
+    # Add corner crop marks outside BleedBox when enabled
     if crop_marks:
         marks_xml = build_crop_marks(vw, vh, bleed_px, px_per_mm)
         svg = svg.replace("</svg>", f"  {marks_xml}\n</svg>")

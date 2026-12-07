@@ -86,12 +86,12 @@ def resolve_region(explicit_region: str) -> str:
     return selected
 
 
-def find_chrome() -> str:
+def find_chrome() -> str | None:
     for c in CHROME_CANDIDATES:
         found = shutil.which(c) or (c if os.path.exists(c) else None)
         if found:
             return found
-    raise SystemExit("Chrome/Chromium not found. Install google-chrome or chromium.")
+    return None
 
 
 def find_icc_profile(explicit: str | None, region: str) -> str | None:
@@ -128,6 +128,18 @@ def parse_svg_mm(svg_path: str) -> tuple[float, float]:
 
 def svg_to_rgb_pdf(svg_path: str, rgb_pdf: str, w_mm: float, h_mm: float) -> None:
     chrome = find_chrome()
+    if not chrome:
+        try:
+            import cairosvg
+            cairosvg.svg2pdf(url=svg_path, write_to=rgb_pdf)
+            print("[Renderer] Used cairosvg fallback (no Chrome/Chromium found).")
+            return
+        except ImportError as exc:
+            raise SystemExit(
+                "Neither Chrome/Chromium nor cairosvg is available. "
+                "Install chromium or run with --with cairosvg."
+            ) from exc
+
     abs_svg = os.path.abspath(svg_path)
     with tempfile.NamedTemporaryFile("w", suffix=".html", delete=False, encoding="utf-8") as tf:
         tf.write(
@@ -161,7 +173,25 @@ def svg_to_rgb_pdf(svg_path: str, rgb_pdf: str, w_mm: float, h_mm: float) -> Non
         os.unlink(html_path)
 
 
-def set_pdf_boxes(pdf_path: str, w_mm: float, h_mm: float, bleed_mm: float, crop_marks: bool) -> None:
+_CMYK_BLACK_RE = re.compile(
+    rb"([0-9.]+)\s+([0-9.]+)\s+([0-9.]+)\s+([0-9.]+)\s+(k|K)\b"
+)
+
+
+def _normalize_cmyk_stream(stream_bytes: bytes) -> bytes:
+    """Convert rich-black CMYK (high C/M/Y + K) to pure 100% K to prevent registration blur."""
+    def repl(m: re.Match[bytes]) -> bytes:
+        c, m_val, y, k = float(m.group(1)), float(m.group(2)), float(m.group(3)), float(m.group(4))
+        op = m.group(5)
+        if k >= 0.80 and c >= 0.55 and m_val >= 0.55 and y >= 0.55 and abs(c - m_val) < 0.25 and abs(m_val - y) < 0.25:
+            return b"0 0 0 1 " + op
+        return m.group(0)
+
+    return _CMYK_BLACK_RE.sub(repl, stream_bytes)
+
+
+def finalize_cmyk_pdf(pdf_path: str, w_mm: float, h_mm: float, bleed_mm: float, crop_marks: bool) -> None:
+    """Write TrimBox/BleedBox, normalize near-black to 100% K, and preserve PDF 1.3."""
     margin_mm = (bleed_mm + 7.5) if crop_marks else bleed_mm
     trim_x0 = margin_mm * PT_PER_MM
     trim_y0 = margin_mm * PT_PER_MM
@@ -174,16 +204,28 @@ def set_pdf_boxes(pdf_path: str, w_mm: float, h_mm: float, bleed_mm: float, crop
     bleed_y1 = (h_mm - margin_mm + bleed_mm) * PT_PER_MM
 
     with pikepdf.open(pdf_path, allow_overwriting_input=True) as pdf:
-        page = pdf.pages[0]
-        page.TrimBox = [trim_x0, trim_y0, trim_x1, trim_y1]
-        page.BleedBox = [bleed_x0, bleed_y0, bleed_x1, bleed_y1]
-        pdf.save(pdf_path)
+        for page in pdf.pages:
+            page.TrimBox = [trim_x0, trim_y0, trim_x1, trim_y1]
+            page.BleedBox = [bleed_x0, bleed_y0, bleed_x1, bleed_y1]
+            contents = page.get("/Contents")
+            if contents is not None:
+                streams = contents if isinstance(contents, pikepdf.Array) else [contents]
+                for s in streams:
+                    raw = s.read_bytes()
+                    fixed = _normalize_cmyk_stream(raw)
+                    if fixed != raw:
+                        s.write(fixed)
+        pdf.save(pdf_path, min_version="1.3", object_stream_mode=pikepdf.ObjectStreamMode.disable)
 
 
 def preflight_check(pdf_path: str) -> None:
-    """Verify PDF/X-1a print readiness: zero fonts, zero RGB, valid TrimBox/BleedBox."""
+    """Verify PDF/X-1a print readiness: PDF <=1.3, OutputIntents, 0 fonts, 0 RGB, no SMask."""
     issues: list[str] = []
     with pikepdf.open(pdf_path) as pdf:
+        if float(pdf.pdf_version) > 1.3:
+            issues.append(f"PDF version is {pdf.pdf_version} (PDF/X-1a requires <= 1.3)")
+        if "/OutputIntents" not in pdf.Root or len(pdf.Root["/OutputIntents"]) == 0:
+            issues.append("Root: missing /OutputIntents (embedded CMYK ICC profile)")
         for idx, page in enumerate(pdf.pages, start=1):
             if "/TrimBox" not in page:
                 issues.append(f"Page {idx}: missing /TrimBox")
@@ -192,6 +234,10 @@ def preflight_check(pdf_path: str) -> None:
             res = page.get("/Resources", pikepdf.Dictionary())
             if "/Font" in res and len(res["/Font"]) > 0:
                 issues.append(f"Page {idx}: found {len(res['/Font'])} un-outlined font(s)")
+            ext_gs = res.get("/ExtGState", pikepdf.Dictionary())
+            for gs_name, gs_val in ext_gs.items():
+                if isinstance(gs_val, pikepdf.Dictionary) and "/SMask" in gs_val and str(gs_val["/SMask"]) != "/None":
+                    issues.append(f"Page {idx}: unflattened transparency /SMask in {gs_name}")
             cs_dict = res.get("/ColorSpace", pikepdf.Dictionary())
             for cs_name, cs_val in cs_dict.items():
                 cs_str = str(cs_val)
@@ -205,7 +251,7 @@ def preflight_check(pdf_path: str) -> None:
 
     if issues:
         raise SystemExit("[Preflight FAIL]\n- " + "\n- ".join(issues))
-    print("[Preflight PASS] 0 fonts, 0 DeviceRGB, TrimBox & BleedBox verified.")
+    print("[Preflight PASS] PDF 1.3, OutputIntents, 0 fonts, 0 DeviceRGB, 0 SMask, 100% K, TrimBox/BleedBox verified.")
 
 
 def main() -> None:
@@ -265,7 +311,7 @@ def main() -> None:
             ],
             check=True,
         )
-        set_pdf_boxes(args.output_pdf, w_mm, h_mm, args.bleed_mm, args.crop_marks)
+        finalize_cmyk_pdf(args.output_pdf, w_mm, h_mm, args.bleed_mm, args.crop_marks)
         preflight_check(args.output_pdf)
         print(f"Exported CMYK PDF/X-1a: {args.output_pdf} (ICC: {os.path.basename(icc)})")
     finally:

@@ -11,7 +11,8 @@ Convert a high-resolution raster image (poster, flyer, infographic, or banner) i
 
 - Python 3 or `uv` (all Python dependencies are loaded on demand via `uv run --with ...`)
 - System fonts for outlining (for example, `Noto Sans CJK SC` / `Source Han Sans` on Linux, or `PingFang SC` / `Hiragino Sans GB` on macOS)
-- Headless Chromium / Google Chrome (for SVG-to-PNG visual verification)
+- `resvg-py` (for fast, browser-free SVG-to-PNG visual verification)
+- Headless Chromium / Google Chrome (or `cairosvg` fallback) and Ghostscript (`gs`) for CMYK PDF/X-1a export
 
 ## Workflow
 
@@ -99,9 +100,16 @@ uv run --with pikepdf \
 
 ### Step 8: Render and Visually Verify
 
-1. Render the final SVG to PNG using headless Chromium / Google Chrome (via an HTML `<img>` wrapper scaled to fit the window).
+1. Render the final SVG to PNG using `scripts/render_preview.py` (`resvg-py`, cross-platform with no browser needed):
+
+```bash
+uv run --with resvg-py \
+  python3 ~/.gemini/config/plugins/raster-to-print/skills/raster-to-print/scripts/render_preview.py \
+  /path/to/output_print_bleed.svg /tmp/preview.png --width 1200
+```
+
 2. Inspect the rendered PNG visually to confirm there is no text overlap, clipped ascenders, missing glyphs, or misplaced crop marks.
-3. Run `scripts/inspect_image.py --image /path/to/rendered_preview.png` to confirm all QR codes still scan to the exact original payload.
+3. Run `scripts/inspect_image.py --image /tmp/preview.png` to confirm all QR codes still scan to the exact original payload.
 
 ## Print-Shop Handoff Notes
 

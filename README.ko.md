@@ -77,7 +77,7 @@ agy plugin install https://github.com/sylphlin/raster-to-print
 ```
 
 - **[uv](https://docs.astral.sh/uv/)**: 필요한 Python 패키지를 자동으로 불러옵니다(Rust 설치 불필요).
-- **Google Chrome / Chromium**: 헤드리스 렌더링 및 시각 검증용.
+- **Google Chrome / Chromium** *(선택 사항: 브라우저가 없으면 `cairosvg`로 PDF 생성, `resvg-py`로 PNG 미리보기를 실행)*。
 - **Ghostscript + ICC Profiles** *(CMYK PDF/X-1a 내보내기 시 필요)*: `sudo apt-get install -y ghostscript icc-profiles` (Linux) 또는 `brew install ghostscript` (macOS).
 
 ---

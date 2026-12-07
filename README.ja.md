@@ -77,7 +77,7 @@ agy plugin install https://github.com/sylphlin/raster-to-print
 ```
 
 - **[uv](https://docs.astral.sh/uv/)**：依存パッケージを自動取得します（Rust コンパイラ不要）。
-- **Google Chrome / Chromium**：ヘッドレスレンダリングおよび検証用。
+- **Google Chrome / Chromium** *（任意：ブラウザがない場合は `cairosvg` で PDF 生成、`resvg-py` で PNG プレビューを実行）*。
 - **Ghostscript + ICC Profiles** *（CMYK PDF/X-1a 出力時のみ）*：`sudo apt-get install -y ghostscript icc-profiles`（Linux）または `brew install ghostscript`（macOS）。
 
 ---
