@@ -17,5 +17,5 @@ When you execute tasks or skills from this plugin, you MUST follow these operati
 
 ## 3. Zero-Font-Approximation for Logos & Verification Gate
 - NEVER recreate company logos or partner marks using `<text>` or system fonts; trace them with `trace_region.py --mode vtracer` (or embed client-supplied vector files).
-- Run `finalize_svg.py` to outline all `<text>` elements (`0` remaining), apply default prepress settings (`3 mm` bleed, corner crop marks enabled unless overridden), render the `resvg-py` preview, and verify QR decoding BEFORE running `export_cmyk_pdf.py`.
+- Run `finalize_svg.py` to check traced-vs-text overlaps, outline all `<text>` elements (`0` remaining), apply default prepress settings (`3 mm` bleed, corner crop marks enabled unless overridden), render high-resolution `resvg-py` preview bands, and verify QR decoding BEFORE running `export_cmyk_pdf.py`. Always inspect the generated `preview_band_*.png` images (not just the compressed full overview) and resolve any `[Overlap WARNING]` before delivering.
 - For CMYK PDF/X-1a export, default to `--region auto` (locale-first regional ICC: Asia `JapanColor`, Europe `FOGRA39`, North America `GRACoL`), `TrimBox`/`BleedBox`, `100% K` pure-black normalization, and automated `pikepdf` preflight.

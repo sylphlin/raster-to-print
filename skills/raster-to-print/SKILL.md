@@ -51,7 +51,7 @@ uv run --with pillow --with numpy --with scikit-image --with vtracer \
 
 ### Step 4: Finalize SVG & Visual / QR Gate (`finalize_svg.py`)
 
-Run `scripts/finalize_svg.py` to outline all text (`0` `<text>` remaining), extend full-bleed background (`--bleed-mm 3`), add corner crop marks (`--crop-marks` default), render a browser-free `resvg-py` preview PNG, and verify QR code decoding in a single pass:
+Run `scripts/finalize_svg.py` to check traced-group vs. text bounding-box overlaps, outline all text (`0` `<text>` remaining), extend full-bleed background (`--bleed-mm 3`), add corner crop marks (`--crop-marks` default), render a browser-free `resvg-py` preview PNG plus high-resolution horizontal band crops (for tall posters), and verify QR code decoding in a single pass:
 
 ```bash
 uv run --with fonttools --with uharfbuzz --with resvg-py --with pillow --with opencv-python-headless \
@@ -59,7 +59,8 @@ uv run --with fonttools --with uharfbuzz --with resvg-py --with pillow --with op
   /path/to/poster_raw.svg --bleed-mm 3 --crop-marks
 ```
 
-Inspect `<stem>_preview.png` visually to confirm there is no text overlap, clipped ascenders, logo drift, or misplaced crop marks, and verify `[QR Verify PASS]` matches the original payload. Fix any issues in Step 3 before exporting PDF.
+- **Act on `[Overlap WARNING]`**: If `finalize_svg.py` reports that a traced group overlaps an adjacent `<text>` element by `N px`, shrink `trace_region.py --w` or `--h` accordingly and re-trace before continuing.
+- **Inspect High-Res Band Previews**: For tall posters, ALWAYS inspect `<stem>_preview_band_1..N.png` (not just the compressed full-poster overview) to confirm zero ghosted/double-drawn glyphs, zero text overlap, accurate logos, and valid `[QR Verify PASS]`. Fix any issues in Steps 2–3 before exporting PDF.
 
 ### Step 5: Export CMYK PDF/X-1a & Preflight (`export_cmyk_pdf.py`)
 
