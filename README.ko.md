@@ -89,6 +89,21 @@ agy plugin install https://github.com/sylphlin/raster-to-print
 
 텍스트 아웃라인, 로고/QR 트레이싱, 3 mm 도련, 재단선, CMYK PDF/X-1a(Japan Color 2001 Coated)는 **모두 기본 활성화**되어 있으므로 변경할 옵션만 지정하면 됩니다.
 
+### 기본 설정 요약
+
+`/raster-to-print @poster_highres.png` 실행 시 아래 기본값이 자동 적용됩니다:
+
+| 항목 | 기본값 | 재정의 예시 |
+| :--- | :--- | :--- |
+| **출력 형식** | 아웃라인 도련 SVG + CMYK PDF/X-1a (`SVG + PDF`) | `출력: SVG` |
+| **텍스트 아웃라인** | 활성화 (남은 `<text>` 태그 `0`개) | — |
+| **로고 / QR 트레이싱** | 로고는 `vtracer` 스플라인, QR은 90° 직각 폴리곤 | — |
+| **도련 (Bleed)** | 상하좌우 **`3 mm`** | `도련: 10mm` / `0mm` |
+| **코너 재단선** | 활성화 (`layer-crop-marks` 레이어) | `재단선: 끄기` |
+| **지역 / ICC 표준** | `auto` (로케일 우선: 아시아 `JapanColor`, 유럽 `FOGRA39`, 북미 `GRACoL`) | `지역: eu` / `ICC: CoatedFOGRA39` |
+| **PDF 페이지 박스** | `TrimBox` 및 `BleedBox` 자동 기록 | — |
+| **프리플라이트 검사** | 활성화 (폰트 0개, `DeviceRGB` 0개 검증) | — |
+
 ### 시나리오 1: 한 줄 빠른 변환 (전체 기본값 적용)
 
 ```text

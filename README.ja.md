@@ -89,6 +89,21 @@ agy plugin install https://github.com/sylphlin/raster-to-print
 
 文字のアウトライン化、ロゴ／QR トレース、3 mm 塗り足し、トンボ、CMYK PDF/X-1a（Japan Color 2001 Coated）は**すべてデフォルトで有効**です。変更したい項目のみ指定してください。
 
+### デフォルト設定一覧
+
+`/raster-to-print @poster_highres.png` を実行すると、以下のデフォルト設定が適用されます：
+
+| 項目 | デフォルト値 | 上書き例 |
+| :--- | :--- | :--- |
+| **出力形式** | アウトライン済み SVG + CMYK PDF/X-1a（`SVG + PDF`） | `出力: SVG` |
+| **文字アウトライン** | 有効（残存 `<text>` 要素：`0`） | — |
+| **ロゴ / QR トレース** | ロゴは `vtracer` スプライン；QR は 90° シャープポリゴン | — |
+| **塗り足し（Bleed）** | 上下左右 **`3 mm`** | `塗り足し: 10mm` / `0mm` |
+| **コーナートンボ** | 有効（`layer-crop-marks` レイヤー） | `トンボ: なし` |
+| **地域 / ICC 規格** | `auto`（ロケール優先：アジア `JapanColor`、欧州 `FOGRA39`、北米 `GRACoL`） | `地域: eu` / `ICC: CoatedFOGRA39` |
+| **PDF ボックス** | `TrimBox` と `BleedBox` を自動設定 | — |
+| **プリフライト検査** | 有効（フォント 0・`DeviceRGB` 0 を自動検証） | — |
+
 ### シナリオ 1：ワンライン高速変換（すべてデフォルト）
 
 ```text

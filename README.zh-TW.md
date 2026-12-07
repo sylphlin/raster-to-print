@@ -131,6 +131,21 @@ agy plugin install https://github.com/sylphlin/raster-to-print
 
 在 Antigravity 中直接透過自然語言對話或 `/raster-to-print` 即可觸發完整流程。**文字全轉外框、Logo 與 QR Code 原圖描繪、3 mm 滿版出血、四角裁切線，以及亞洲 CMYK PDF/X-1a（`Japan Color 2001 Coated` + `TrimBox`/`BleedBox`）皆為內建預設值**，僅在需要調整規格時才需額外指定：
 
+### 預設規格總覽
+
+直接執行 `/raster-to-print @poster_highres.png` 時，會自動套用以下預設規格：
+
+| 項目 | 預設值 | 覆寫範例 |
+| :--- | :--- | :--- |
+| **輸出格式** | 全外框含出血 SVG + CMYK PDF/X-1a（`SVG + PDF`） | `輸出: SVG` |
+| **文字轉外框** | 開啟（剩餘 `<text>` 標籤數：`0`） | — |
+| **Logo / QR 描繪** | Logo 採 `vtracer` 無白縫曲線；QR 採 90° 銳利方格 | — |
+| **滿版出血** | 四周各 **`3 mm`** | `出血: 10mm` 或 `出血: 0mm` |
+| **四角裁切線** | 開啟（獨立圖層 `layer-crop-marks`，位於出血區外側） | `裁切線: 關閉` |
+| **區域 / ICC 標準** | `auto`（語系優先：亞洲 `JapanColor2011`/`2001`、歐洲 `FOGRA39`、北美 `GRACoL`） | `地區: 歐洲` 或 `ICC: CoatedFOGRA39` |
+| **PDF 頁面框** | 自動寫入 `TrimBox` 與 `BleedBox` | — |
+| **印前體檢（Preflight）** | 開啟（自動驗證零字體與零 `DeviceRGB` 殘留） | — |
+
 ### 情境 1：一行快速出圖（套用全部預設值）
 
 ```text

@@ -99,6 +99,21 @@ agy plugin install https://github.com/sylphlin/raster-to-print
 
 在 Antigravity 中直接通过自然语言对话或 `/raster-to-print` 即可触发完整流程（**文字全转曲、Logo/QR 原图描绘、3 mm 出血、四角裁切线与亚洲 CMYK PDF/X-1a 均为默认开启**）：
 
+### 默认规格总览
+
+直接运行 `/raster-to-print @poster_highres.png` 时，会自动应用以下默认配置：
+
+| 项目 | 默认值 | 覆盖示例 |
+| :--- | :--- | :--- |
+| **输出格式** | 全转曲含出血 SVG + CMYK PDF/X-1a（`SVG + PDF`） | `输出: SVG` |
+| **文字转曲** | 开启（剩余 `<text>` 标签数：`0`） | — |
+| **Logo / QR 描绘** | Logo 采用 `vtracer` 无白缝曲线；QR 采用 90° 锐利方块 | — |
+| **满版出血** | 四周各 **`3 mm`** | `出血: 10mm` 或 `出血: 0mm` |
+| **四角裁切线** | 开启（独立图层 `layer-crop-marks`，位于出血区外侧） | `裁切线: 关闭` |
+| **区域 / ICC 标准** | `auto`（语系优先：亚洲 `JapanColor2011`/`2001`、欧洲 `FOGRA39`、北美 `GRACoL`） | `地区: 欧洲` 或 `ICC: CoatedFOGRA39` |
+| **PDF 页面框** | 自动写入 `TrimBox` 与 `BleedBox` | — |
+| **印前体检（Preflight）** | 开启（自动验证零字体与零 `DeviceRGB` 残留） | — |
+
 ### 场景 1：一行快速出图（全部默认）
 
 ```text

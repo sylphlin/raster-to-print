@@ -131,6 +131,21 @@ agy plugin install https://github.com/sylphlin/raster-to-print
 
 Operate **`raster-to-print`** directly through natural language prompts or `/raster-to-print` in Antigravity. Text outlining, accurate logo/QR tracing, `3 mm` bleed, corner crop marks, and Asia CMYK PDF/X-1a (`Japan Color 2001 Coated` with `TrimBox`/`BleedBox`) are all **enabled by default**—you only need to specify overrides when your print job requires different settings.
 
+## Default Settings
+
+Running `/raster-to-print @poster_highres.png` without extra flags uses the following defaults:
+
+| Setting | Default Value | Override Example |
+| :--- | :--- | :--- |
+| **Output Formats** | Outlined Bleed SVG + CMYK PDF/X-1a (`SVG + PDF`) | `Output: SVG` |
+| **Text Outlining** | Enabled (`0` `<text>` elements remaining) | — |
+| **Logo & QR Tracing** | `vtracer` stacked splines for logos; sharp 90° polygons for QR | — |
+| **Full Bleed** | `3 mm` on all 4 sides | `Bleed: 10mm` or `Bleed: 0mm` |
+| **Corner Crop Marks** | Enabled (`layer-crop-marks`, outside bleed) | `Crop marks: off` |
+| **Print Region / ICC** | `auto` (locale-first: Asia `JapanColor2011`/`2001`, EU `FOGRA39`, NA `GRACoL`) | `Region: eu` or `ICC: CoatedFOGRA39` |
+| **PDF Page Boxes** | `TrimBox` + `BleedBox` written automatically | — |
+| **PDF Preflight** | Enabled (verifies 0 fonts and 0 `DeviceRGB`) | — |
+
 ### Scenario 1: One-Line Quick Print (All Defaults)
 
 ```text
