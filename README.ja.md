@@ -84,22 +84,25 @@ git clone https://github.com/sylphlin/raster-to-print.git ~/.gemini/config/skill
 
 ## Antigravity での使用例（プロンプト）
 
+> [!IMPORTANT]
+> **画像は必ず `@ファイル`（例：`@poster_highres.png`）またはローカルファイルパスで指定してください。** チャット欄へ直接画像をドラッグ＆ドロップ／貼り付けすると、自動的に低解像度へ圧縮され、小さな文字や QR コードが読み取れなくなります。
+
 ### シナリオ 1：文字アウトライン済み・塗り足し付き印刷用 SVG を作成
 
 ```text
-/raster-to-print /path/to/poster_highres.png を文字アウトライン済みの印刷用 SVG に変換し、3mm の塗り足しとトンボを追加してください。
+/raster-to-print @poster_highres.png を文字アウトライン済みの印刷用 SVG に変換し、3mm の塗り足しとトンボを追加してください。
 ```
 
 ### シナリオ 2：Illustrator 用 SVG + 入稿用 CMYK PDF/X-1a を一括生成
 
 ```text
-/path/to/poster_highres.png を商業印刷用に変換してください。アウトライン済み SVG と Japan Color 2001 Coated を適用した CMYK PDF/X-1a（3mm 塗り足し・TrimBox/BleedBox 付き）の両方を出力してください。
+@poster_highres.png を商業印刷用に変換してください。アウトライン済み SVG と Japan Color 2001 Coated を適用した CMYK PDF/X-1a（3mm 塗り足し・TrimBox/BleedBox 付き）の両方を出力してください。
 ```
 
 ### シナリオ 3：大型バナー（カスタム塗り足し・トンボなし）
 
 ```text
-raster-to-print を使って /path/to/rollup_banner.png を 10mm 塗り足し・トンボなしでアウトライン済み SVG と CMYK PDF に変換してください。
+raster-to-print を使って @rollup_banner.png を 10mm 塗り足し・トンボなしでアウトライン済み SVG と CMYK PDF に変換してください。
 ```
 
 ---

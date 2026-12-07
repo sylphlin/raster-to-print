@@ -119,35 +119,38 @@ git clone https://github.com/sylphlin/raster-to-print.git ~/.gemini/config/skill
 
 ## Antigravity Usage & Prompt Scenarios
 
+> [!IMPORTANT]
+> **Always reference your image using `@file` (for example, `@poster_highres.png`) or its local file path.** Do not paste or drag-and-drop large images directly into the chat input box—chat uploads automatically downscale high-resolution images, which degrades small text and QR codes.
+
 Operate **`raster-to-print`** directly through natural language prompts or `/raster-to-print` in Antigravity:
 
 ### Scenario 1: Poster to Outlined Print SVG (With 3 mm Bleed & Crop Marks)
 
 - **Concise Prompt**:
   ```text
-  /raster-to-print Convert /path/to/poster_highres.png to a print-ready SVG with outlined text, 3 mm bleed, and crop marks.
+  /raster-to-print Convert @poster_highres.png to a print-ready SVG with outlined text, 3 mm bleed, and crop marks.
   ```
 - **Natural Language Prompt**:
   ```text
-  Convert this high-resolution poster (/path/to/poster_highres.png) into a print-ready vector SVG. Outline all text, trace the company logos accurately, keep the QR code scannable, and add 3 mm bleed with corner crop marks.
+  Convert @poster_highres.png into a print-ready vector SVG. Outline all text, trace the company logos accurately, keep the QR code scannable, and add 3 mm bleed with corner crop marks.
   ```
 
 ### Scenario 2: Full Prepress Package (Outlined SVG + CMYK PDF/X-1a)
 
 - **Concise Prompt**:
   ```text
-  /raster-to-print Source: /path/to/poster_highres.png, Bleed: 3mm, Export: CMYK PDF/X-1a
+  /raster-to-print Source: @poster_highres.png, Bleed: 3mm, Export: CMYK PDF/X-1a
   ```
 - **Natural Language Prompt**:
   ```text
-  Prepare /path/to/poster_highres.png for commercial printing. Generate both an Illustrator-editable outlined SVG and a CMYK PDF/X-1a using Japan Color 2001 Coated, with 3 mm bleed and TrimBox/BleedBox metadata.
+  Prepare @poster_highres.png for commercial printing. Generate both an Illustrator-editable outlined SVG and a CMYK PDF/X-1a using Japan Color 2001 Coated, with 3 mm bleed and TrimBox/BleedBox metadata.
   ```
 
 ### Scenario 3: Large-Format Banner (Custom Bleed, No Crop Marks)
 
 - **Natural Language Prompt**:
   ```text
-  Use raster-to-print on /path/to/rollup_banner.png with 10 mm bleed and no crop marks, and export both the outlined SVG and CMYK PDF.
+  Use raster-to-print on @rollup_banner.png with 10 mm bleed and no crop marks, and export both the outlined SVG and CMYK PDF.
   ```
 
 ---

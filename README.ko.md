@@ -84,22 +84,25 @@ git clone https://github.com/sylphlin/raster-to-print.git ~/.gemini/config/skill
 
 ## Antigravity 사용 예시 (프롬프트)
 
+> [!IMPORTANT]
+> **이미지는 반드시 `@파일`(예: `@poster_highres.png`) 또는 로컬 파일 경로로 지정해 주세요.** 채팅창에 이미지를 직접 드래그/붙여넣기하면 플랫폼이 자동으로 저해상도로 압축하여 작은 글자와 QR 코드가 흐려집니다.
+
 ### 시나리오 1: 텍스트 아웃라인 + 3 mm 도련/재단선 포함 인쇄용 SVG 변환
 
 ```text
-/raster-to-print /path/to/poster_highres.png 파일을 텍스트가 모두 아웃라인 처리된 인쇄용 SVG로 변환하고 3mm 도련과 재단선을 추가해 주세요.
+/raster-to-print @poster_highres.png 파일을 텍스트가 모두 아웃라인 처리된 인쇄용 SVG로 변환하고 3mm 도련과 재단선을 추가해 주세요.
 ```
 
 ### 시나리오 2: Illustrator 편집용 SVG + 인쇄소용 CMYK PDF/X-1a 동시 생성
 
 ```text
-/path/to/poster_highres.png 이미지를 상업 인쇄용으로 변환해 주세요. 아웃라인 SVG와 Japan Color 2001 Coated가 적용된 CMYK PDF/X-1a(3mm 도련, TrimBox/BleedBox 포함)를 모두 생성해 주세요.
+@poster_highres.png 이미지를 상업 인쇄용으로 변환해 주세요. 아웃라인 SVG와 Japan Color 2001 Coated가 적용된 CMYK PDF/X-1a(3mm 도련, TrimBox/BleedBox 포함)를 모두 생성해 주세요.
 ```
 
 ### 시나리오 3: 대형 배너 (사용자 지정 도련, 재단선 제외)
 
 ```text
-raster-to-print로 /path/to/rollup_banner.png를 10mm 도련 적용 및 재단선 없이 아웃라인 SVG와 CMYK PDF로 변환해 주세요.
+raster-to-print로 @rollup_banner.png를 10mm 도련 적용 및 재단선 없이 아웃라인 SVG와 CMYK PDF로 변환해 주세요.
 ```
 
 ---
