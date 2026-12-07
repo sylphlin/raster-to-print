@@ -47,10 +47,11 @@ flowchart TD
         LAY --> OUTL
     end
 
-    subgraph S4["Stage 4: 塗り足し・CMYK PDF/X-1a (prepare_bleed_svg.py / export_cmyk_pdf.py)"]
+    subgraph S4["Stage 4: 塗り足し・検証ゲート・CMYK PDF/X-1a"]
         BLEED["塗り足し拡張とコーナートンボ<br/>(デフォルト 3 mm + トンボ)"]:::stage4Style
+        GATE["視覚・QR スキャン検証 (render_preview.py)<br/>(PDF 出力前にアウトラインと QR を確認)"]:::stage4Style
         CMYK["Ghostscript PDF/X-1a + pikepdf プリフライト<br/>(DeviceCMYK + TrimBox/BleedBox)"]:::stage4Style
-        BLEED --> CMYK
+        BLEED --> GATE --> CMYK
     end
 
     subgraph Deliverables["最終印刷成果物"]
@@ -64,7 +65,7 @@ flowchart TD
     LOGO --> LAY
     QR --> LAY
     OUTL --> BLEED
-    BLEED --> OUT_SVG
+    GATE --> OUT_SVG
     CMYK --> OUT_PDF
 ```
 

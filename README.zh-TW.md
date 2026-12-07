@@ -49,10 +49,11 @@ flowchart TD
         LAY --> OUTL
     end
 
-    subgraph S4["階段 4：滿版出血與 CMYK PDF/X-1a (prepare_bleed_svg.py / export_cmyk_pdf.py)"]
+    subgraph S4["階段 4：滿版出血、視覺/QR 把關與 CMYK PDF/X-1a"]
         BLEED["滿版出血延伸與裁切標記<br/>(預設 3 mm 出血 + 四角裁切線)"]:::stage4Style
+        GATE["視覺與 QR 掃描把關 (render_preview.py)<br/>(轉 PDF 前先確認外框、Logo 與 QR 可掃描)"]:::stage4Style
         CMYK["Ghostscript PDF/X-1a + pikepdf 自動體檢<br/>(DeviceCMYK + TrimBox/BleedBox + 零 RGB 檢查)"]:::stage4Style
-        BLEED --> CMYK
+        BLEED --> GATE --> CMYK
     end
 
     subgraph Deliverables["最終印刷交付產物"]
@@ -66,7 +67,7 @@ flowchart TD
     LOGO --> LAY
     QR --> LAY
     OUTL --> BLEED
-    BLEED --> OUT_SVG
+    GATE --> OUT_SVG
     CMYK --> OUT_PDF
 ```
 

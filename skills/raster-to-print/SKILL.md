@@ -88,21 +88,9 @@ python3 ~/.gemini/config/plugins/raster-to-print/skills/raster-to-print/scripts/
   --bleed-mm 3 --crop-marks
 ```
 
-### Step 7: Export Print-Ready CMYK PDF/X-1a (Optional, Requires Ghostscript)
+### Step 7: Render Preview and Verify Before PDF Export (Quality Gate)
 
-Convert the bleed SVG to a **CMYK PDF/X-1a** file with `TrimBox` and `BleedBox` metadata. By default (`--region auto`), `export_cmyk_pdf.py` selects the regional ICC profile using OS locale first (so traveling users keep their home print standard) and warns if locale and timezone conflict; pass `--region asia|eu|na` or `--icc-profile` to override:
-
-```bash
-uv run --with pikepdf \
-  python3 ~/.gemini/config/plugins/raster-to-print/skills/raster-to-print/scripts/export_cmyk_pdf.py \
-  /path/to/output_print_bleed.svg \
-  /path/to/output_print_cmyk.pdf \
-  --bleed-mm 3 --crop-marks --region auto
-```
-
-### Step 8: Render and Visually Verify
-
-1. Render the final SVG to PNG using `scripts/render_preview.py` (`resvg-py`, cross-platform with no browser needed):
+1. Render the bleed SVG to PNG using `scripts/render_preview.py` (`resvg-py`, cross-platform with no browser needed):
 
 ```bash
 uv run --with resvg-py \
@@ -111,7 +99,19 @@ uv run --with resvg-py \
 ```
 
 2. Inspect the rendered PNG visually to confirm there is no text overlap, clipped ascenders, missing glyphs, or misplaced crop marks.
-3. Run `scripts/inspect_image.py --image /tmp/preview.png` to confirm all QR codes still scan to the exact original payload.
+3. Run `scripts/inspect_image.py --image /tmp/preview.png` to confirm all QR codes still scan to the exact original payload. Fix any issues in Steps 4–6 before proceeding.
+
+### Step 8: Export Print-Ready CMYK PDF/X-1a (Optional, Requires Ghostscript)
+
+Only after Step 7 passes, convert the verified bleed SVG to a **CMYK PDF/X-1a** file with `TrimBox` and `BleedBox` metadata. By default (`--region auto`), `export_cmyk_pdf.py` selects the regional ICC profile using OS locale first (so traveling users keep their home print standard) and warns if locale and timezone conflict; pass `--region asia|eu|na` or `--icc-profile` to override:
+
+```bash
+uv run --with pikepdf \
+  python3 ~/.gemini/config/plugins/raster-to-print/skills/raster-to-print/scripts/export_cmyk_pdf.py \
+  /path/to/output_print_bleed.svg \
+  /path/to/output_print_cmyk.pdf \
+  --bleed-mm 3 --crop-marks --region auto
+```
 
 ## Print-Shop Handoff Notes
 

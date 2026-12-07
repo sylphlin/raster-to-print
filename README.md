@@ -49,10 +49,11 @@ flowchart TD
         LAY --> OUTL
     end
 
-    subgraph S4["Stage 4: Prepress Bleed & CMYK PDF/X-1a (prepare_bleed_svg.py / export_cmyk_pdf.py)"]
+    subgraph S4["Stage 4: Bleed, Visual/QR Gate & CMYK PDF/X-1a"]
         BLEED["Full-Bleed Extension & Crop Marks<br/>(Default 3 mm Bleed + Corner Trim Marks)"]:::stage4Style
+        GATE["Visual & QR Scan Gate (render_preview.py)<br/>(Verify Outlines, Logos & QR Payload Before PDF)"]:::stage4Style
         CMYK["Ghostscript PDF/X-1a + pikepdf Preflight<br/>(DeviceCMYK + TrimBox/BleedBox + 0 RGB Check)"]:::stage4Style
-        BLEED --> CMYK
+        BLEED --> GATE --> CMYK
     end
 
     subgraph Deliverables["Final Print Deliverables"]
@@ -66,7 +67,7 @@ flowchart TD
     LOGO --> LAY
     QR --> LAY
     OUTL --> BLEED
-    BLEED --> OUT_SVG
+    GATE --> OUT_SVG
     CMYK --> OUT_PDF
 ```
 

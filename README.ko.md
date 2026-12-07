@@ -47,10 +47,11 @@ flowchart TD
         LAY --> OUTL
     end
 
-    subgraph S4["Stage 4: 도련 및 CMYK PDF/X-1a (prepare_bleed_svg.py / export_cmyk_pdf.py)"]
+    subgraph S4["Stage 4: 도련, 검증 게이트 및 CMYK PDF/X-1a"]
         BLEED["도련 확장 및 코너 재단선<br/>(기본 3 mm 도련 + 재단선)"]:::stage4Style
+        GATE["시각/QR 스캔 게이트 (render_preview.py)<br/>(PDF 내보내기 전 아웃라인 및 QR 검증)"]:::stage4Style
         CMYK["Ghostscript PDF/X-1a + pikepdf 프리플라이트<br/>(DeviceCMYK + TrimBox/BleedBox)"]:::stage4Style
-        BLEED --> CMYK
+        BLEED --> GATE --> CMYK
     end
 
     subgraph Deliverables["최종 인쇄 산출물"]
@@ -64,7 +65,7 @@ flowchart TD
     LOGO --> LAY
     QR --> LAY
     OUTL --> BLEED
-    BLEED --> OUT_SVG
+    GATE --> OUT_SVG
     CMYK --> OUT_PDF
 ```
 
