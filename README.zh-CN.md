@@ -1,0 +1,121 @@
+# Raster to Print (`raster-to-print`)
+
+[![GitHub license](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/sylphlin/raster-to-print/blob/main/LICENSE)
+[![Python 3.10+](https://img.shields.io/badge/python-3.10+-brightgreen.svg)](https://www.python.org/)
+[![VTracer](https://img.shields.io/badge/VTracer-Spline%20Tracing-orange.svg)](https://github.com/visioncortex/vtracer)
+[![FontTools + HarfBuzz](https://img.shields.io/badge/FontTools-Text%20Outlining-purple.svg)](https://github.com/fonttools/fonttools)
+[![PDF/X-1a](https://img.shields.io/badge/PDF%2FX--1a-DeviceCMYK-red.svg)](https://www.ghostscript.com/)
+[![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS-lightgrey.svg)]()
+
+[English (en)](README.md) | [繁體中文 (zh-TW)](README.zh-TW.md) | [简体中文 (zh-CN)](README.zh-CN.md) | [日本語 (ja)](README.ja.md) | [한국어 (ko)](README.ko.md)
+
+---
+
+## 概述
+
+**Raster to Print (`raster-to-print`)** 是一个专为商业印刷设计的 Antigravity Agent Skill，可将高分辨率位图海报、宣传单与信息图（`PNG` / `JPG`）转换为**印刷级纯矢量文件**。流程整合了 **VTracer** 堆叠样条曲线描图（防止 Logo 色块接缝露白）、锐利方块 QR Code 保留、跨平台 **FontTools + HarfBuzz** 文字全转曲（零 `<text>` 残留）、可调式**满版出血与四角裁切线**，以及 **Ghostscript + pikepdf** CMYK PDF/X-1a 转档与印前自动体检。
+
+每次运行可同时产出“**可进 Illustrator 微调的全转曲 SVG**”与“**可直接交由印刷厂生产的 CMYK PDF/X-1a**”，并在 **Linux** 与 **macOS** 上一致运行。
+
+---
+
+## 核心架构与处理流程
+
+```mermaid
+flowchart TD
+    classDef inputStyle fill:#2D3748,stroke:#4A5568,stroke-width:2px,color:#fff;
+    classDef stage1Style fill:#2B6CB0,stroke:#2C5282,stroke-width:2px,color:#fff;
+    classDef stage2Style fill:#319795,stroke:#285E61,stroke-width:2px,color:#fff;
+    classDef stage3Style fill:#4C51BF,stroke:#3C366B,stroke-width:2px,color:#fff;
+    classDef stage4Style fill:#6B46C1,stroke:#553C9A,stroke-width:2px,color:#fff;
+    classDef outputStyle fill:#276749,stroke:#1C4532,stroke-width:2px,color:#fff;
+
+    subgraph Inputs["输入源图"]
+        IN["高分辨率海报 / 宣传单原图<br/>(PNG / JPG)"]:::inputStyle
+    end
+
+    subgraph S1["阶段 1：分辨率把关与 QR 解码 (inspect_image.py)"]
+        INS["像素尺寸检查与分段裁切<br/>(确认小字清晰度 + OpenCV QR 解码)"]:::stage1Style
+    end
+
+    subgraph S2["阶段 2：品牌 Logo 与 QR 矢量描绘 (trace_region.py)"]
+        LOGO["公司 Logo 与多色图标<br/>(VTracer 堆叠样条拟合 — 零白缝)"]:::stage2Style
+        QR["QR Code 黑白方块<br/>(90 度锐利直角多边形)"]:::stage2Style
+    end
+
+    subgraph S3["阶段 3：分层矢量重绘与文字转曲 (outline_svg_text.py)"]
+        LAY["图层化矢量重建<br/>(300 DPI 物理 mm 尺寸 + 渐变 + 卡片)"]:::stage3Style
+        OUTL["跨平台文字全转曲<br/>(FontTools + HarfBuzz — 无字体依赖)"]:::stage3Style
+        LAY --> OUTL
+    end
+
+    subgraph S4["阶段 4：满版出血与 CMYK PDF/X-1a (prepare_bleed_svg.py / export_cmyk_pdf.py)"]
+        BLEED["满版出血延伸与裁切标记<br/>(默认 3 mm 出血 + 四角裁切线)"]:::stage4Style
+        CMYK["Ghostscript PDF/X-1a + pikepdf 自动体检<br/>(DeviceCMYK + TrimBox/BleedBox + 零 RGB 检查)"]:::stage4Style
+        BLEED --> CMYK
+    end
+
+    subgraph Deliverables["最终印刷交付产物"]
+        OUT_SVG["可编辑印刷用 SVG<br/>(<name>_print_bleed.svg)"]:::outputStyle
+        OUT_PDF["可直接送印 CMYK PDF/X-1a<br/>(<name>_print_cmyk.pdf)"]:::outputStyle
+    end
+
+    IN --> INS
+    INS --> LOGO
+    INS --> QR
+    LOGO --> LAY
+    QR --> LAY
+    OUTL --> BLEED
+    BLEED --> OUT_SVG
+    CMYK --> OUT_PDF
+```
+
+1. **高分辨率把关与 QR 解码**：若聊天平台上传的图片被自动压缩，Agent 会立即停止并请求本机高分辨率原图路径，避免小字与 QR Code 失真。
+2. **Logo 零字体模拟规范**：严禁使用系统字体替代任何公司 Logo 或合作伙伴字标，统一通过 `vtracer` 从原图描绘为无白缝的堆叠矢量路径。
+3. **跨平台文字全转曲**：自动将所有 `<text>` 与 `<tspan>` 转为贝塞尔曲线 `<path>`，在任何系统或印刷 RIP 中打开均不会缺字跑版。
+4. **满版出血与裁切线**：默认向外延伸 **3 mm** 出血并绘制四角裁切线（均可通过对话参数调整或关闭）。
+5. **CMYK PDF/X-1a 与自动体检**：转为 PDF 1.3 `DeviceCMYK`（默认亚洲 `Japan Color 2001 Coated`），写入 `TrimBox` / `BleedBox`，并自动检查零字体与零 RGB 残留。
+
+---
+
+## 安装方式
+
+```bash
+git clone https://github.com/sylphlin/raster-to-print.git ~/.gemini/config/skills/raster-to-print
+```
+
+- **[uv](https://docs.astral.sh/uv/)**：运行时自动按需加载 Python 依赖（`vtracer` 提供预编译包，**无需安装 Rust**）。
+- **Google Chrome / Chromium**：用于无头渲染预览与矢量 PDF 转档。
+- **Ghostscript + ICC Profiles** *(可选，仅导出 CMYK PDF/X-1a 时需要)*：
+  - **Linux (Debian/Ubuntu)**：`sudo apt-get install -y ghostscript icc-profiles`
+  - **macOS**：`brew install ghostscript`
+
+---
+
+## Antigravity 使用方式与 Prompt 示例
+
+在 Antigravity 中直接通过自然语言对话或 `/raster-to-print` 即可触发完整流程：
+
+### 场景 1：将海报转为印刷用全转曲 SVG（含 3 mm 出血与裁切线）
+
+```text
+/raster-to-print 把 /path/to/poster_highres.png 转成印刷用 SVG，文字全转曲，加 3mm 出血与裁切线。
+```
+
+### 场景 2：完整印前双轨产出（SVG + CMYK PDF/X-1a）
+
+```text
+把 /path/to/poster_highres.png 转成可直接送印刷厂的文件，同时产出可进 Illustrator 微调的含出血全转曲 SVG，以及套用 Japan Color 2001 Coated 的 CMYK PDF/X-1a（含 TrimBox 与 BleedBox）。
+```
+
+### 场景 3：大型展架 / 易拉宝（自定义出血、关闭裁切线）
+
+```text
+用 raster-to-print 处理 /path/to/rollup_banner.png，四周改加 10mm 出血、不需要四角裁切线，导出全转曲 SVG 与 CMYK PDF。
+```
+
+---
+
+## 授权协议
+
+本项目采用 [MIT License](LICENSE) 开源协议。

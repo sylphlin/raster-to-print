@@ -1,116 +1,167 @@
-# raster-to-print
+# Raster to Print (`raster-to-print`)
 
-Convert high-resolution raster posters, flyers, and infographics into print-ready vector files. This skill produces two outputs:
+[![GitHub license](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/sylphlin/raster-to-print/blob/main/LICENSE)
+[![Python 3.10+](https://img.shields.io/badge/python-3.10+-brightgreen.svg)](https://www.python.org/)
+[![VTracer](https://img.shields.io/badge/VTracer-Spline%20Tracing-orange.svg)](https://github.com/visioncortex/vtracer)
+[![FontTools + HarfBuzz](https://img.shields.io/badge/FontTools-Text%20Outlining-purple.svg)](https://github.com/fonttools/fonttools)
+[![PDF/X-1a](https://img.shields.io/badge/PDF%2FX--1a-DeviceCMYK-red.svg)](https://www.ghostscript.com/)
+[![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS-lightgrey.svg)]()
 
-1. An outlined vector SVG with full-bleed background and corner crop marks for Adobe Illustrator.
-2. A CMYK PDF/X-1a file with `TrimBox`, `BleedBox`, and automated preflight checks for press production.
+[English (en)](README.md) | [繁體中文 (zh-TW)](README.zh-TW.md) | [简体中文 (zh-CN)](README.zh-CN.md) | [日本語 (ja)](README.ja.md) | [한국어 (ko)](README.ko.md)
 
-All scripts run on Linux and macOS.
+---
 
-## Requirements
+## Overview
 
-- Python 3.10 or later
-- [uv](https://docs.astral.sh/uv/) (loads Python dependencies automatically on demand)
-- System fonts for text outlining (for example, `Noto Sans CJK SC` on Linux or `PingFang SC` on macOS)
-- Google Chrome or Chromium (for SVG-to-PDF rendering and visual checks)
-- Ghostscript (`gs`) and CMYK ICC profiles (required only for CMYK PDF/X-1a export):
-  - **Linux (Debian/Ubuntu)**: `sudo apt-get install -y ghostscript icc-profiles`
-  - **macOS**: `brew install ghostscript`
+**Raster to Print (`raster-to-print`)** is an Antigravity Agent Skill that converts high-resolution raster posters, flyers, and infographics (`PNG` / `JPG`) into print-ready vector files. It combines **VTracer** stacked-spline logo tracing, sharp polygon QR code preservation, cross-platform **FontTools + HarfBuzz** text outlining (zero `<text>` tags remaining), configurable **print bleed & corner crop marks**, and **Ghostscript + pikepdf** CMYK PDF/X-1a export with automated preflight checks.
 
-## Installation
+Each run produces both an **Illustrator-editable outlined SVG** (with 3 mm bleed) and a **press-ready CMYK PDF/X-1a** file, running identically on **Linux** and **macOS**.
 
-Clone this repository into your global skills directory:
+---
 
-```bash
-git clone https://github.com/sylphlin/raster-to-print.git ~/.gemini/config/skills/raster-to-print
+## Pipeline Architecture & Core Capabilities
+
+```mermaid
+flowchart TD
+    classDef inputStyle fill:#2D3748,stroke:#4A5568,stroke-width:2px,color:#fff;
+    classDef stage1Style fill:#2B6CB0,stroke:#2C5282,stroke-width:2px,color:#fff;
+    classDef stage2Style fill:#319795,stroke:#285E61,stroke-width:2px,color:#fff;
+    classDef stage3Style fill:#4C51BF,stroke:#3C366B,stroke-width:2px,color:#fff;
+    classDef stage4Style fill:#6B46C1,stroke:#553C9A,stroke-width:2px,color:#fff;
+    classDef outputStyle fill:#276749,stroke:#1C4532,stroke-width:2px,color:#fff;
+
+    subgraph Inputs["Source Raster Graphic"]
+        IN["High-Resolution Poster / Flyer<br/>(PNG / JPG)"]:::inputStyle
+    end
+
+    subgraph S1["Stage 1: Inspection & QR Decode (inspect_image.py)"]
+        INS["Resolution Check & Band Cropping<br/>(Verify Legibility + OpenCV QR Decode)"]:::stage1Style
+    end
+
+    subgraph S2["Stage 2: Vector Logo & QR Tracing (trace_region.py)"]
+        LOGO["Brand Logos & Multi-Color Icons<br/>(VTracer Stacked Splines — Zero Gaps)"]:::stage2Style
+        QR["QR Code Modules<br/>(90-Degree Sharp Polygons)"]:::stage2Style
+    end
+
+    subgraph S3["Stage 3: Layered SVG & Text Outlining (outline_svg_text.py)"]
+        LAY["Layered Vector Reconstruction<br/>(300 DPI mm Dimensions + Gradients + Cards)"]:::stage3Style
+        OUTL["Cross-Platform Text Outlining<br/>(FontTools + HarfBuzz — Zero Fonts Required)"]:::stage3Style
+        LAY --> OUTL
+    end
+
+    subgraph S4["Stage 4: Prepress Bleed & CMYK PDF/X-1a (prepare_bleed_svg.py / export_cmyk_pdf.py)"]
+        BLEED["Full-Bleed Extension & Crop Marks<br/>(Default 3 mm Bleed + Corner Trim Marks)"]:::stage4Style
+        CMYK["Ghostscript PDF/X-1a + pikepdf Preflight<br/>(DeviceCMYK + TrimBox/BleedBox + 0 RGB Check)"]:::stage4Style
+        BLEED --> CMYK
+    end
+
+    subgraph Deliverables["Final Print Deliverables"]
+        OUT_SVG["Editable Print SVG<br/>(<name>_print_bleed.svg)"]:::outputStyle
+        OUT_PDF["Press-Ready CMYK PDF/X-1a<br/>(<name>_print_cmyk.pdf)"]:::outputStyle
+    end
+
+    IN --> INS
+    INS --> LOGO
+    INS --> QR
+    LOGO --> LAY
+    QR --> LAY
+    OUTL --> BLEED
+    BLEED --> OUT_SVG
+    CMYK --> OUT_PDF
 ```
 
-## Quick Start
+1. **Resolution & QR Guard (`inspect_image.py`)**: Checks source pixel dimensions, generates readable band crops, and decodes QR codes with OpenCV. If a chat platform downscaled the image, the agent stops and requests the original high-resolution file path.
+2. **Zero-Font-Approximation Logo Policy (`trace_region.py`)**: Never recreates company logos or partner marks with system fonts. Uses `vtracer` stacked spline clustering for logos (eliminating seams between adjacent colors) and crisp straight polygons for QR code modules.
+3. **Cross-Platform Text Outlining (`outline_svg_text.py`)**: Converts every `<text>` and `<tspan>` element into Bezier `<path>` curves using `fonttools` + `uharfbuzz`, so the SVG opens identically on any OS or print RIP without font installation.
+4. **Configurable Bleed & Crop Marks (`prepare_bleed_svg.py`)**: Extends background fills into the bleed area (default `3 mm`, adjustable) and adds optional corner trim marks outside the bleed zone.
+5. **CMYK PDF/X-1a & Automated Preflight (`export_cmyk_pdf.py`)**: Converts to PDF 1.3 `DeviceCMYK` using Ghostscript and an ICC profile (defaults to Asia `JapanColor2001Coated`), writes `TrimBox` and `BleedBox` via `pikepdf`, and verifies zero fonts and zero RGB operators remain.
 
-### 1. Inspect the Source Image and Decode QR Codes
+---
 
-Check pixel dimensions, generate horizontal band crops, and decode QR code payloads:
-
-```bash
-uv run --with pillow --with opencv-python-headless \
-  python3 scripts/inspect_image.py --image /path/to/poster.png --crop-dir /tmp/crops
-```
-
-### 2. Trace Logos and QR Codes
-
-Trace logos and custom graphics directly from the high-resolution image. Do not replace logos with system fonts.
-
-- **Logos and multi-color icons** (`vtracer` stacked spline mode):
-
-```bash
-uv run --with pillow --with numpy --with scikit-image --with vtracer \
-  python3 scripts/trace_region.py \
-  --image /path/to/poster.png \
-  --x 1500 --y 280 --w 1300 --h 240 \
-  --mode vtracer --colors 8
-```
-
-- **QR codes** (sharp 90-degree polygon mode):
-
-```bash
-uv run --with pillow --with numpy --with scikit-image \
-  python3 scripts/trace_region.py \
-  --image /path/to/poster.png \
-  --x 3960 --y 11650 --w 945 --h 945 \
-  --mode dark --fill "#111111" --tolerance 0.8
-```
-
-### 3. Outline All Text Elements
-
-Convert every `<text>` element in your reconstructed SVG into pure Bezier `<path>` curves:
-
-```bash
-uv run --with fonttools --with uharfbuzz \
-  python3 scripts/outline_svg_text.py output_print.svg
-```
-
-### 4. Add Print Bleed and Corner Crop Marks
-
-Extend background rectangles into the bleed area (default: `3 mm`) and add corner crop marks (enabled by default):
-
-```bash
-python3 scripts/prepare_bleed_svg.py \
-  output_print.svg \
-  output_print_bleed.svg \
-  --bleed-mm 3 --crop-marks
-```
-
-Use `--no-crop-marks` to omit crop marks.
-
-### 5. Export CMYK PDF/X-1a and Run Preflight Check
-
-Convert the bleed SVG to PDF/X-1a (PDF 1.3, DeviceCMYK) and verify zero fonts, zero RGB objects, and valid `TrimBox` / `BleedBox` entries:
-
-```bash
-uv run --with pikepdf \
-  python3 scripts/export_cmyk_pdf.py \
-  output_print_bleed.svg \
-  output_print_cmyk.pdf \
-  --bleed-mm 3 --crop-marks
-```
-
-Pass `--icc-profile /path/to/profile.icc` to override the default Asia profile (`JapanColor2001Coated`).
-
-## Repository Structure
+## Project Structure
 
 ```text
 raster-to-print/
 ├── LICENSE
 ├── README.md
+├── README.zh-TW.md
+├── README.zh-CN.md
+├── README.ja.md
+├── README.ko.md
 ├── SKILL.md
 └── scripts/
-    ├── export_cmyk_pdf.py
-    ├── inspect_image.py
-    ├── outline_svg_text.py
-    ├── prepare_bleed_svg.py
-    └── trace_region.py
+    ├── inspect_image.py         # Resolution check, band crops, and OpenCV QR decode
+    ├── trace_region.py          # VTracer logo tracing and sharp QR module tracing
+    ├── outline_svg_text.py      # Cross-platform text-to-path outlining (FontTools + HarfBuzz)
+    ├── prepare_bleed_svg.py     # Print bleed extension and corner crop marks
+    └── export_cmyk_pdf.py       # Ghostscript CMYK PDF/X-1a export and pikepdf preflight
 ```
+
+---
+
+## Installation
+
+### 1. Install the Skill
+
+```bash
+git clone https://github.com/sylphlin/raster-to-print.git ~/.gemini/config/skills/raster-to-print
+```
+
+### 2. Prerequisites
+
+- **[uv](https://docs.astral.sh/uv/)** (Python dependencies are loaded automatically on demand—no manual `pip install` or Rust compiler required).
+- **Google Chrome / Chromium** (for headless SVG-to-PDF rendering and visual verification).
+- **Ghostscript + ICC Profiles** *(optional, required only for CMYK PDF/X-1a export)*:
+  - **Linux (Debian/Ubuntu)**: `sudo apt-get install -y ghostscript icc-profiles`
+  - **macOS**: `brew install ghostscript`
+
+---
+
+## Antigravity Usage & Prompt Scenarios
+
+Operate **`raster-to-print`** directly through natural language prompts or `/raster-to-print` in Antigravity:
+
+### Scenario 1: Poster to Outlined Print SVG (With 3 mm Bleed & Crop Marks)
+
+- **Concise Prompt**:
+  ```text
+  /raster-to-print Convert /path/to/poster_highres.png to a print-ready SVG with outlined text, 3 mm bleed, and crop marks.
+  ```
+- **Natural Language Prompt**:
+  ```text
+  Convert this high-resolution poster (/path/to/poster_highres.png) into a print-ready vector SVG. Outline all text, trace the company logos accurately, keep the QR code scannable, and add 3 mm bleed with corner crop marks.
+  ```
+
+### Scenario 2: Full Prepress Package (Outlined SVG + CMYK PDF/X-1a)
+
+- **Concise Prompt**:
+  ```text
+  /raster-to-print Source: /path/to/poster_highres.png, Bleed: 3mm, Export: CMYK PDF/X-1a
+  ```
+- **Natural Language Prompt**:
+  ```text
+  Prepare /path/to/poster_highres.png for commercial printing. Generate both an Illustrator-editable outlined SVG and a CMYK PDF/X-1a using Japan Color 2001 Coated, with 3 mm bleed and TrimBox/BleedBox metadata.
+  ```
+
+### Scenario 3: Large-Format Banner (Custom Bleed, No Crop Marks)
+
+- **Natural Language Prompt**:
+  ```text
+  Use raster-to-print on /path/to/rollup_banner.png with 10 mm bleed and no crop marks, and export both the outlined SVG and CMYK PDF.
+  ```
+
+---
+
+## Generated Deliverables
+
+For an input graphic `poster.png`, the skill outputs:
+
+1. **`poster_print.svg`**: Clean, layered vector SVG at 300 DPI physical `mm` dimensions with 100% outlined text (`0` `<text>` elements).
+2. **`poster_print_bleed.svg`**: Print-ready SVG with extended full-bleed background and corner trim crop marks for Adobe Illustrator.
+3. **`poster_print_cmyk.pdf`**: Press-ready CMYK PDF/X-1a (`PDF 1.3`, `DeviceCMYK`, `TrimBox`, `BleedBox`, verified by automated preflight).
+
+---
 
 ## License
 
-See [LICENSE](./LICENSE).
+This project is licensed under the [MIT License](LICENSE).

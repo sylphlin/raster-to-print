@@ -1,0 +1,109 @@
+# Raster to Print (`raster-to-print`)
+
+[![GitHub license](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/sylphlin/raster-to-print/blob/main/LICENSE)
+[![Python 3.10+](https://img.shields.io/badge/python-3.10+-brightgreen.svg)](https://www.python.org/)
+[![VTracer](https://img.shields.io/badge/VTracer-Spline%20Tracing-orange.svg)](https://github.com/visioncortex/vtracer)
+[![FontTools + HarfBuzz](https://img.shields.io/badge/FontTools-Text%20Outlining-purple.svg)](https://github.com/fonttools/fonttools)
+[![PDF/X-1a](https://img.shields.io/badge/PDF%2FX--1a-DeviceCMYK-red.svg)](https://www.ghostscript.com/)
+[![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS-lightgrey.svg)]()
+
+[English (en)](README.md) | [繁體中文 (zh-TW)](README.zh-TW.md) | [简体中文 (zh-CN)](README.zh-CN.md) | [日本語 (ja)](README.ja.md) | [한국어 (ko)](README.ko.md)
+
+---
+
+## 概要
+
+**Raster to Print (`raster-to-print`)** は、高解像度のラスター画像（ポスター、チラシ、インフォグラフィックの `PNG` / `JPG`）を**印刷用フルベクターデータ**へ変換する Antigravity Agent Skill です。**VTracer** による隙間ゼロのロゴトレース、90度シャープな QR コード保持、**FontTools + HarfBuzz** によるクロスプラットフォームの文字アウトライン化（`<text>` 要素ゼロ）、調整可能な**塗り足し（Bleed）とトンボ（Crop Marks）**、および **Ghostscript + pikepdf** による CMYK PDF/X-1a 出力と自動プリフライトチェックを統合しています。
+
+---
+
+## アーキテクチャと処理フロー
+
+```mermaid
+flowchart TD
+    classDef inputStyle fill:#2D3748,stroke:#4A5568,stroke-width:2px,color:#fff;
+    classDef stage1Style fill:#2B6CB0,stroke:#2C5282,stroke-width:2px,color:#fff;
+    classDef stage2Style fill:#319795,stroke:#285E61,stroke-width:2px,color:#fff;
+    classDef stage3Style fill:#4C51BF,stroke:#3C366B,stroke-width:2px,color:#fff;
+    classDef stage4Style fill:#6B46C1,stroke:#553C9A,stroke-width:2px,color:#fff;
+    classDef outputStyle fill:#276749,stroke:#1C4532,stroke-width:2px,color:#fff;
+
+    subgraph Inputs["入力画像"]
+        IN["高解像度ポスター / チラシ<br/>(PNG / JPG)"]:::inputStyle
+    end
+
+    subgraph S1["Stage 1: 解像度確認・QRデコード (inspect_image.py)"]
+        INS["サイズ確認と分割クロップ<br/>(可読性確認 + OpenCV QR デコード)"]:::stage1Style
+    end
+
+    subgraph S2["Stage 2: ロゴ・QR ベクター化 (trace_region.py)"]
+        LOGO["企業ロゴ・多色アイコン<br/>(VTracer スタックスプライン)"]:::stage2Style
+        QR["QR コードモジュール<br/>(90度シャープポリゴン)"]:::stage2Style
+    end
+
+    subgraph S3["Stage 3: レイヤー構築・アウトライン化 (outline_svg_text.py)"]
+        LAY["レイヤー分けベクター再構築<br/>(300 DPI mm 寸法 + グラデーション)"]:::stage3Style
+        OUTL["クロスプラットフォーム文字アウトライン化<br/>(FontTools + HarfBuzz)"]:::stage3Style
+        LAY --> OUTL
+    end
+
+    subgraph S4["Stage 4: 塗り足し・CMYK PDF/X-1a (prepare_bleed_svg.py / export_cmyk_pdf.py)"]
+        BLEED["塗り足し拡張とコーナートンボ<br/>(デフォルト 3 mm + トンボ)"]:::stage4Style
+        CMYK["Ghostscript PDF/X-1a + pikepdf プリフライト<br/>(DeviceCMYK + TrimBox/BleedBox)"]:::stage4Style
+        BLEED --> CMYK
+    end
+
+    subgraph Deliverables["最終印刷成果物"]
+        OUT_SVG["Illustrator 編集用 SVG<br/>(<name>_print_bleed.svg)"]:::outputStyle
+        OUT_PDF["入稿用 CMYK PDF/X-1a<br/>(<name>_print_cmyk.pdf)"]:::outputStyle
+    end
+
+    IN --> INS
+    INS --> LOGO
+    INS --> QR
+    LOGO --> LAY
+    QR --> LAY
+    OUTL --> BLEED
+    BLEED --> OUT_SVG
+    CMYK --> OUT_PDF
+```
+
+---
+
+## インストール
+
+```bash
+git clone https://github.com/sylphlin/raster-to-print.git ~/.gemini/config/skills/raster-to-print
+```
+
+- **[uv](https://docs.astral.sh/uv/)**：依存パッケージを自動取得します（Rust コンパイラ不要）。
+- **Google Chrome / Chromium**：ヘッドレスレンダリングおよび検証用。
+- **Ghostscript + ICC Profiles** *（CMYK PDF/X-1a 出力時のみ）*：`sudo apt-get install -y ghostscript icc-profiles`（Linux）または `brew install ghostscript`（macOS）。
+
+---
+
+## Antigravity での使用例（プロンプト）
+
+### シナリオ 1：文字アウトライン済み・塗り足し付き印刷用 SVG を作成
+
+```text
+/raster-to-print /path/to/poster_highres.png を文字アウトライン済みの印刷用 SVG に変換し、3mm の塗り足しとトンボを追加してください。
+```
+
+### シナリオ 2：Illustrator 用 SVG + 入稿用 CMYK PDF/X-1a を一括生成
+
+```text
+/path/to/poster_highres.png を商業印刷用に変換してください。アウトライン済み SVG と Japan Color 2001 Coated を適用した CMYK PDF/X-1a（3mm 塗り足し・TrimBox/BleedBox 付き）の両方を出力してください。
+```
+
+### シナリオ 3：大型バナー（カスタム塗り足し・トンボなし）
+
+```text
+raster-to-print を使って /path/to/rollup_banner.png を 10mm 塗り足し・トンボなしでアウトライン済み SVG と CMYK PDF に変換してください。
+```
+
+---
+
+## ライセンス
+
+[MIT License](LICENSE)

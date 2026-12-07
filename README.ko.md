@@ -1,0 +1,109 @@
+# Raster to Print (`raster-to-print`)
+
+[![GitHub license](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/sylphlin/raster-to-print/blob/main/LICENSE)
+[![Python 3.10+](https://img.shields.io/badge/python-3.10+-brightgreen.svg)](https://www.python.org/)
+[![VTracer](https://img.shields.io/badge/VTracer-Spline%20Tracing-orange.svg)](https://github.com/visioncortex/vtracer)
+[![FontTools + HarfBuzz](https://img.shields.io/badge/FontTools-Text%20Outlining-purple.svg)](https://github.com/fonttools/fonttools)
+[![PDF/X-1a](https://img.shields.io/badge/PDF%2FX--1a-DeviceCMYK-red.svg)](https://www.ghostscript.com/)
+[![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS-lightgrey.svg)]()
+
+[English (en)](README.md) | [繁體中文 (zh-TW)](README.zh-TW.md) | [简体中文 (zh-CN)](README.zh-CN.md) | [日本語 (ja)](README.ja.md) | [한국어 (ko)](README.ko.md)
+
+---
+
+## 개요
+
+**Raster to Print (`raster-to-print`)** 는 고해상도 래스터 포스터, 전단지, 인포그래픽(`PNG` / `JPG`)을 **인쇄용 순수 벡터 파일**로 변환하는 Antigravity Agent Skill입니다. **VTracer** 기반 이음새 없는 로고 트레이싱, 선명한 QR 코드 보존, **FontTools + HarfBuzz** 크로스 플랫폼 텍스트 아웃라인(윤곽선) 변환, 사용자 지정 가능한 **도련(Bleed) 및 재단선(Crop Marks)**, 그리고 **Ghostscript + pikepdf** CMYK PDF/X-1a 변환 및 자동 프리플라이트 검사를 통합 제공합니다.
+
+---
+
+## 파이프라인 아키텍처
+
+```mermaid
+flowchart TD
+    classDef inputStyle fill:#2D3748,stroke:#4A5568,stroke-width:2px,color:#fff;
+    classDef stage1Style fill:#2B6CB0,stroke:#2C5282,stroke-width:2px,color:#fff;
+    classDef stage2Style fill:#319795,stroke:#285E61,stroke-width:2px,color:#fff;
+    classDef stage3Style fill:#4C51BF,stroke:#3C366B,stroke-width:2px,color:#fff;
+    classDef stage4Style fill:#6B46C1,stroke:#553C9A,stroke-width:2px,color:#fff;
+    classDef outputStyle fill:#276749,stroke:#1C4532,stroke-width:2px,color:#fff;
+
+    subgraph Inputs["입력 이미지"]
+        IN["고해상도 포스터 / 전단지<br/>(PNG / JPG)"]:::inputStyle
+    end
+
+    subgraph S1["Stage 1: 해상도 검증 및 QR 디코딩 (inspect_image.py)"]
+        INS["픽셀 크기 확인 및 영역 크롭<br/>(가독성 확인 + OpenCV QR 디코딩)"]:::stage1Style
+    end
+
+    subgraph S2["Stage 2: 로고 및 QR 벡터화 (trace_region.py)"]
+        LOGO["기업 로고 및 다색 아이콘<br/>(VTracer 스택 스플라인)"]:::stage2Style
+        QR["QR 코드 모듈<br/>(90도 직각 폴리곤)"]:::stage2Style
+    end
+
+    subgraph S3["Stage 3: 레이어 재구성 및 텍스트 아웃라인 (outline_svg_text.py)"]
+        LAY["레이어 기반 벡터 재구성<br/>(300 DPI mm 규격 + 그라데이션)"]:::stage3Style
+        OUTL["크로스 플랫폼 텍스트 아웃라인<br/>(FontTools + HarfBuzz)"]:::stage3Style
+        LAY --> OUTL
+    end
+
+    subgraph S4["Stage 4: 도련 및 CMYK PDF/X-1a (prepare_bleed_svg.py / export_cmyk_pdf.py)"]
+        BLEED["도련 확장 및 코너 재단선<br/>(기본 3 mm 도련 + 재단선)"]:::stage4Style
+        CMYK["Ghostscript PDF/X-1a + pikepdf 프리플라이트<br/>(DeviceCMYK + TrimBox/BleedBox)"]:::stage4Style
+        BLEED --> CMYK
+    end
+
+    subgraph Deliverables["최종 인쇄 산출물"]
+        OUT_SVG["Illustrator 편집용 SVG<br/>(<name>_print_bleed.svg)"]:::outputStyle
+        OUT_PDF["인쇄소 전달용 CMYK PDF/X-1a<br/>(<name>_print_cmyk.pdf)"]:::outputStyle
+    end
+
+    IN --> INS
+    INS --> LOGO
+    INS --> QR
+    LOGO --> LAY
+    QR --> LAY
+    OUTL --> BLEED
+    BLEED --> OUT_SVG
+    CMYK --> OUT_PDF
+```
+
+---
+
+## 설치 방법
+
+```bash
+git clone https://github.com/sylphlin/raster-to-print.git ~/.gemini/config/skills/raster-to-print
+```
+
+- **[uv](https://docs.astral.sh/uv/)**: 필요한 Python 패키지를 자동으로 불러옵니다(Rust 설치 불필요).
+- **Google Chrome / Chromium**: 헤드리스 렌더링 및 시각 검증용.
+- **Ghostscript + ICC Profiles** *(CMYK PDF/X-1a 내보내기 시 필요)*: `sudo apt-get install -y ghostscript icc-profiles` (Linux) 또는 `brew install ghostscript` (macOS).
+
+---
+
+## Antigravity 사용 예시 (프롬프트)
+
+### 시나리오 1: 텍스트 아웃라인 + 3 mm 도련/재단선 포함 인쇄용 SVG 변환
+
+```text
+/raster-to-print /path/to/poster_highres.png 파일을 텍스트가 모두 아웃라인 처리된 인쇄용 SVG로 변환하고 3mm 도련과 재단선을 추가해 주세요.
+```
+
+### 시나리오 2: Illustrator 편집용 SVG + 인쇄소용 CMYK PDF/X-1a 동시 생성
+
+```text
+/path/to/poster_highres.png 이미지를 상업 인쇄용으로 변환해 주세요. 아웃라인 SVG와 Japan Color 2001 Coated가 적용된 CMYK PDF/X-1a(3mm 도련, TrimBox/BleedBox 포함)를 모두 생성해 주세요.
+```
+
+### 시나리오 3: 대형 배너 (사용자 지정 도련, 재단선 제외)
+
+```text
+raster-to-print로 /path/to/rollup_banner.png를 10mm 도련 적용 및 재단선 없이 아웃라인 SVG와 CMYK PDF로 변환해 주세요.
+```
+
+---
+
+## 라이선스
+
+[MIT License](LICENSE)
