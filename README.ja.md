@@ -87,22 +87,24 @@ agy plugin install https://github.com/sylphlin/raster-to-print
 > [!IMPORTANT]
 > **画像は必ず `@ファイル`（例：`@poster_highres.png`）またはローカルファイルパスで指定してください。** チャット欄へ直接画像をドラッグ＆ドロップ／貼り付けすると、自動的に低解像度へ圧縮され、小さな文字や QR コードが読み取れなくなります。
 
-### シナリオ 1：文字アウトライン済み・塗り足し付き印刷用 SVG を作成
+文字のアウトライン化、ロゴ／QR トレース、3 mm 塗り足し、トンボ、CMYK PDF/X-1a（Japan Color 2001 Coated）は**すべてデフォルトで有効**です。変更したい項目のみ指定してください。
+
+### シナリオ 1：標準印刷データ変換（デフォルト設定）
 
 ```text
-/raster-to-print @poster_highres.png を文字アウトライン済みの印刷用 SVG に変換し、3mm の塗り足しとトンボを追加してください。
+/raster-to-print @poster_highres.png
 ```
 
-### シナリオ 2：Illustrator 用 SVG + 入稿用 CMYK PDF/X-1a を一括生成
+### シナリオ 2：印刷用 SVG のみ出力（Illustrator 編集用）
 
 ```text
-@poster_highres.png を商業印刷用に変換してください。アウトライン済み SVG と Japan Color 2001 Coated を適用した CMYK PDF/X-1a（3mm 塗り足し・TrimBox/BleedBox 付き）の両方を出力してください。
+@poster_highres.png を印刷用 SVG のみで変換してください。
 ```
 
-### シナリオ 3：大型バナー（カスタム塗り足し・トンボなし）
+### シナリオ 3：塗り足し・トンボ・ICC のカスタム指定
 
 ```text
-raster-to-print を使って @rollup_banner.png を 10mm 塗り足し・トンボなしでアウトライン済み SVG と CMYK PDF に変換してください。
+@rollup_banner.png を 10mm 塗り足し・トンボなし・Coated FOGRA39 で印刷用に変換してください。
 ```
 
 ---

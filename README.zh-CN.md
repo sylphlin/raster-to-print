@@ -97,24 +97,24 @@ agy plugin install https://github.com/sylphlin/raster-to-print
 > [!IMPORTANT]
 > **请务必使用 `@文件`（例如 `@poster_highres.png`）或粘贴本地文件路径来指定图片。** 切勿直接将图片拖拽或粘贴到聊天窗口中，因为聊天平台会自动将大图压缩成低分辨率小图，导致小字与 QR Code 模糊无法识别。
 
-在 Antigravity 中直接通过自然语言对话或 `/raster-to-print` 即可触发完整流程：
+在 Antigravity 中直接通过自然语言对话或 `/raster-to-print` 即可触发完整流程（**文字全转曲、Logo/QR 原图描绘、3 mm 出血、四角裁切线与亚洲 CMYK PDF/X-1a 均为默认开启**）：
 
-### 场景 1：将海报转为印刷用全转曲 SVG（含 3 mm 出血与裁切线）
+### 场景 1：标准商业印刷转档（全部默认）
 
 ```text
-/raster-to-print 把 @poster_highres.png 转成印刷用 SVG，文字全转曲，加 3mm 出血与裁切线。
+/raster-to-print @poster_highres.png
 ```
 
-### 场景 2：完整印前双轨产出（SVG + CMYK PDF/X-1a）
+### 场景 2：仅导出全转曲 SVG（供 Illustrator 微调）
 
 ```text
-把 @poster_highres.png 转成可直接送印刷厂的文件，同时产出可进 Illustrator 微调的含出血全转曲 SVG，以及套用 Japan Color 2001 Coated 的 CMYK PDF/X-1a（含 TrimBox 与 BleedBox）。
+把 @poster_highres.png 转成印刷用 SVG 即可。
 ```
 
-### 场景 3：大型展架 / 易拉宝（自定义出血、关闭裁切线）
+### 场景 3：自定义出血、裁切线或 ICC（覆盖默认值）
 
 ```text
-用 raster-to-print 处理 @rollup_banner.png，四周改加 10mm 出血、不需要四角裁切线，导出全转曲 SVG 与 CMYK PDF。
+把 @rollup_banner.png 转成印刷档，改加 10mm 出血、不需要裁切线，ICC 改用 Coated FOGRA39。
 ```
 
 ---

@@ -87,22 +87,24 @@ agy plugin install https://github.com/sylphlin/raster-to-print
 > [!IMPORTANT]
 > **이미지는 반드시 `@파일`(예: `@poster_highres.png`) 또는 로컬 파일 경로로 지정해 주세요.** 채팅창에 이미지를 직접 드래그/붙여넣기하면 플랫폼이 자동으로 저해상도로 압축하여 작은 글자와 QR 코드가 흐려집니다.
 
-### 시나리오 1: 텍스트 아웃라인 + 3 mm 도련/재단선 포함 인쇄용 SVG 변환
+텍스트 아웃라인, 로고/QR 트레이싱, 3 mm 도련, 재단선, CMYK PDF/X-1a(Japan Color 2001 Coated)는 **모두 기본 활성화**되어 있으므로 변경할 옵션만 지정하면 됩니다.
+
+### 시나리오 1: 표준 인쇄 변환 (기본값 적용)
 
 ```text
-/raster-to-print @poster_highres.png 파일을 텍스트가 모두 아웃라인 처리된 인쇄용 SVG로 변환하고 3mm 도련과 재단선을 추가해 주세요.
+/raster-to-print @poster_highres.png
 ```
 
-### 시나리오 2: Illustrator 편집용 SVG + 인쇄소용 CMYK PDF/X-1a 동시 생성
+### 시나리오 2: 인쇄용 SVG만 내보내기 (Illustrator 편집용)
 
 ```text
-@poster_highres.png 이미지를 상업 인쇄용으로 변환해 주세요. 아웃라인 SVG와 Japan Color 2001 Coated가 적용된 CMYK PDF/X-1a(3mm 도련, TrimBox/BleedBox 포함)를 모두 생성해 주세요.
+@poster_highres.png를 인쇄용 SVG로만 변환해 주세요.
 ```
 
-### 시나리오 3: 대형 배너 (사용자 지정 도련, 재단선 제외)
+### 시나리오 3: 도련, 재단선, ICC 프로파일 사용자 지정
 
 ```text
-raster-to-print로 @rollup_banner.png를 10mm 도련 적용 및 재단선 없이 아웃라인 SVG와 CMYK PDF로 변환해 주세요.
+@rollup_banner.png를 10mm 도련, 재단선 없음, Coated FOGRA39 기준으로 인쇄용 변환해 주세요.
 ```
 
 ---

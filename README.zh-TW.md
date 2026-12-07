@@ -85,6 +85,8 @@ raster-to-print/
 ├── plugin.json                  # Antigravity Plugin 描述檔
 ├── assets/
 │   └── logo.svg                 # Plugin 向量圖示
+├── rules/
+│   └── AGENTS.md                # 封裝之用戶端執行規範
 ├── skills/
 │   └── raster-to-print/
 │       ├── SKILL.md             # Agent Skill 規範檔
@@ -127,35 +129,39 @@ agy plugin install https://github.com/sylphlin/raster-to-print
 > [!IMPORTANT]
 > **請務必使用 `@檔案`（例如 `@poster_highres.png`）或貼上本機檔案路徑來指定圖片。** 切勿直接把圖片拖曳／貼上至聊天視窗中，因為聊天平台會自動將大圖壓縮成低解析度小圖，導致細小文字與 QR Code 模糊無法辨識。
 
-在 Antigravity 中直接透過自然語言對話或 `/raster-to-print` 即可觸發完整流程：
+在 Antigravity 中直接透過自然語言對話或 `/raster-to-print` 即可觸發完整流程。**文字全轉外框、Logo 與 QR Code 原圖描繪、3 mm 滿版出血、四角裁切線，以及亞洲 CMYK PDF/X-1a（`Japan Color 2001 Coated` + `TrimBox`/`BleedBox`）皆為內建預設值**，僅在需要調整規格時才需額外指定：
 
-### 情境 1：將海報轉成印刷用全外框 SVG（含 3 mm 出血與裁切線）
-
-- **簡潔指令**：
-  ```text
-  /raster-to-print 把 @poster_highres.png 轉成印刷用 SVG，文字全轉外框，加 3mm 出血與裁切線。
-  ```
-- **自然語言 Prompt**：
-  ```text
-  幫我把這張高解析海報 @poster_highres.png 轉成印刷用的純向量 SVG，所有文字都要轉外框避免缺字，公司 Logo 必須依原圖精準描繪、保留可掃描的原版 QR Code，並加上 3mm 滿版出血與四角裁切線。
-  ```
-
-### 情境 2：完整印前雙軌產出（SVG + CMYK PDF/X-1a）
+### 情境 1：標準商業印刷轉檔（套用全部預設值）
 
 - **簡潔指令**：
   ```text
-  /raster-to-print 原圖: @poster_highres.png, 出血: 3mm, 輸出: SVG + CMYK PDF/X-1a
+  /raster-to-print @poster_highres.png
   ```
 - **自然語言 Prompt**：
   ```text
-  把 @poster_highres.png 轉成可直接送印刷廠的檔案，同時產出可進 Illustrator 微調的含出血全外框 SVG，以及套用 Japan Color 2001 Coated 的 CMYK PDF/X-1a（含 TrimBox 與 BleedBox）。
+  幫我把 @poster_highres.png 轉成印刷用檔案。
   ```
 
-### 情境 3：大型展架 / 易拉寶（自訂出血寬度、關閉裁切線）
+### 情境 2：僅產出全外框印刷 SVG（供 Illustrator 微調）
 
+- **簡潔指令**：
+  ```text
+  /raster-to-print @poster_highres.png（僅輸出 SVG）
+  ```
 - **自然語言 Prompt**：
   ```text
-  用 raster-to-print 處理 @rollup_banner.png，四周改加 10mm 出血、不需要四角裁切線，幫我產出全外框 SVG 與 CMYK PDF。
+  把 @poster_highres.png 轉成印刷用 SVG 就好。
+  ```
+
+### 情境 3：自訂出血寬度、裁切線或 ICC 設定（覆寫預設值）
+
+- **簡潔指令**：
+  ```text
+  /raster-to-print @rollup_banner.png, 出血: 10mm, 裁切線: 關閉, ICC: CoatedFOGRA39
+  ```
+- **自然語言 Prompt**：
+  ```text
+  把 @rollup_banner.png 轉成印刷檔，改加 10mm 出血、不要裁切線，色彩設定檔改用 Coated FOGRA39。
   ```
 
 ---

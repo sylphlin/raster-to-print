@@ -85,6 +85,8 @@ raster-to-print/
 ├── plugin.json                  # Antigravity plugin manifest
 ├── assets/
 │   └── logo.svg                 # Plugin vector icon
+├── rules/
+│   └── AGENTS.md                # Packaged client execution invariants
 ├── skills/
 │   └── raster-to-print/
 │       ├── SKILL.md             # Agent Skill specification
@@ -127,35 +129,39 @@ agy plugin install https://github.com/sylphlin/raster-to-print
 > [!IMPORTANT]
 > **Always reference your image using `@file` (for example, `@poster_highres.png`) or its local file path.** Do not paste or drag-and-drop large images directly into the chat input box—chat uploads automatically downscale high-resolution images, which degrades small text and QR codes.
 
-Operate **`raster-to-print`** directly through natural language prompts or `/raster-to-print` in Antigravity:
+Operate **`raster-to-print`** directly through natural language prompts or `/raster-to-print` in Antigravity. Text outlining, accurate logo/QR tracing, `3 mm` bleed, corner crop marks, and Asia CMYK PDF/X-1a (`Japan Color 2001 Coated` with `TrimBox`/`BleedBox`) are all **enabled by default**—you only need to specify overrides when your print job requires different settings.
 
-### Scenario 1: Poster to Outlined Print SVG (With 3 mm Bleed & Crop Marks)
-
-- **Concise Prompt**:
-  ```text
-  /raster-to-print Convert @poster_highres.png to a print-ready SVG with outlined text, 3 mm bleed, and crop marks.
-  ```
-- **Natural Language Prompt**:
-  ```text
-  Convert @poster_highres.png into a print-ready vector SVG. Outline all text, trace the company logos accurately, keep the QR code scannable, and add 3 mm bleed with corner crop marks.
-  ```
-
-### Scenario 2: Full Prepress Package (Outlined SVG + CMYK PDF/X-1a)
+### Scenario 1: Standard Commercial Print Conversion (All Defaults)
 
 - **Concise Prompt**:
   ```text
-  /raster-to-print Source: @poster_highres.png, Bleed: 3mm, Export: CMYK PDF/X-1a
+  /raster-to-print @poster_highres.png
   ```
 - **Natural Language Prompt**:
   ```text
-  Prepare @poster_highres.png for commercial printing. Generate both an Illustrator-editable outlined SVG and a CMYK PDF/X-1a using Japan Color 2001 Coated, with 3 mm bleed and TrimBox/BleedBox metadata.
+  Convert @poster_highres.png for commercial printing.
   ```
 
-### Scenario 3: Large-Format Banner (Custom Bleed, No Crop Marks)
+### Scenario 2: Outlined Print SVG Only (For Illustrator Editing)
 
+- **Concise Prompt**:
+  ```text
+  /raster-to-print @poster_highres.png (SVG only)
+  ```
 - **Natural Language Prompt**:
   ```text
-  Use raster-to-print on @rollup_banner.png with 10 mm bleed and no crop marks, and export both the outlined SVG and CMYK PDF.
+  Convert @poster_highres.png to an outlined print SVG only.
+  ```
+
+### Scenario 3: Custom Bleed, Crop Marks, or ICC Profile (Overrides)
+
+- **Concise Prompt**:
+  ```text
+  /raster-to-print @rollup_banner.png, Bleed: 10mm, Crop marks: off, ICC: CoatedFOGRA39
+  ```
+- **Natural Language Prompt**:
+  ```text
+  Convert @rollup_banner.png for printing with 10 mm bleed, no crop marks, and Coated FOGRA39.
   ```
 
 ---

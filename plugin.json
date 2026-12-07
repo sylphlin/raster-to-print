@@ -7,9 +7,9 @@
   "logo": "assets/logo.svg",
   "description": "Convert high-resolution raster posters, flyers, and infographics into print-ready vector files. Combines VTracer stacked-spline logo tracing, sharp QR code preservation, cross-platform FontTools + HarfBuzz text outlining, configurable full-bleed with corner crop marks, and Ghostscript + pikepdf CMYK PDF/X-1a export.",
   "suggestedPrompts": [
-    "Convert @poster_highres.png to a print-ready SVG with outlined text, 3 mm bleed, and crop marks.",
-    "Prepare @poster_highres.png for commercial printing: generate both an outlined SVG and a CMYK PDF/X-1a.",
-    "Use raster-to-print on @rollup_banner.png with 10 mm bleed and no crop marks."
+    "Convert @poster_highres.png for commercial printing.",
+    "Convert @poster_highres.png to an outlined print SVG only.",
+    "Convert @rollup_banner.png for printing with 10 mm bleed and no crop marks."
   ],
   "author": {
     "name": "sylphlin",
