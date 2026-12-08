@@ -67,7 +67,7 @@ agy plugin install https://github.com/sylphlin/raster-to-print
   ```text
   /raster-to-print 原圖: @poster_highres.png, 輸出: SVG
   ```
-- **大型展架 / 易拉寶（自訂出血、關閉裁切線）**：
+- **大型展架 / 易拉展（自訂出血、關閉裁切線）**：
   ```text
   /raster-to-print 原圖: @rollup_banner.png, 出血: 10mm, 裁切線: 關閉
   ```
