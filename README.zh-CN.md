@@ -130,15 +130,15 @@ flowchart TD
 ### 我们面临了哪些真实挑战？如何解决？
 
 1. **长海报或超大展板直接看会糊，硬切又容易把字切一半**
-   - *解法*：`inspect_image.py` 与 `finalize_svg.py` 依 Gemini 4 单张 `1,120 tokens` 预算自动算出 2D 网格（`1×N` / `M×1` / `N×N`，每块 `1536 px`），在预计切线 `±12%` 范围内寻找最空白的留白缝隙下刀，并附带 `8%` 重叠缓冲。
+   - *解法*：`inspect_image.py` 与 `finalize_svg.py` 依 Gemini 4 单张 `1,120 tokens` 预算，按**出血前裁切尺寸**搭配 `1.25×` 短边保护算出 2D 网格（`1×N` / `M×1` / `N×N`，每块 `1536 px`），在预计切线 `±12%` 范围内校验留白缝隙能量（无干净留白时拒绝切分短轴），并附带 `8%` 重叠缓冲。
 2. **品牌 Logo 不能用系统字体硬拼，一般描图又容易露白缝**
    - *解法*：严禁用 `<text>` 模拟 Logo，改用预编译的 `vtracer` 堆叠样条曲线（**免装 Rust**）消除色块白缝；QR Code 采用 90° 锐利多边形原样还原并自动验证扫描。
-3. **精简版 Linux 容器没有中文字体，转曲失败或变豆腐块**
-   - *解法*：`outline_svg_text.py` 采用跨平台 `fonttools` + `uharfbuzz`，先校验字型 `cmap` 含中文（`U+4E2D`）；若无中文字体，自动下载开源思源黑体（Noto Sans CJK）缓存至 `~/.cache/raster-to-print/fonts/`。
+3. **精简版 Linux 容器缺少中日韩字体，容易误抓符号字体或粗细错乱**
+   - *解法*：`outline_svg_text.py` 采用跨平台 `fonttools` + `uharfbuzz`，自动排除符号／Emoji 字体（如 `Symbola`），按 SVG 实际语系（简中／繁中／日文／韩文）校验实际文字 `cmap` 覆盖率（`>= 90%`）并区分 Regular／Bold；若本机缺失，自动下载对应语系的开源思源黑体（Noto Sans CJK `sc`/`tc`/`jp`/`kr`）缓存至 `~/.cache/raster-to-print/fonts/`。
 4. **描图框切太宽误吃旁边文字导致重影**
    - *解法*：`finalize_svg.py` 内建描图群组与文字外框的碰撞检测（回报精确重叠像素数以便缩框重描），并将 2D 高清切片视觉与 QR 验证排在导出 PDF 之前。
-5. **SVG 无 CMYK、黑字变四色黑、出差旅行误选地区标准**
-   - *解法*：`export_cmyk_pdf.py` 通过 Ghostscript 转 PDF/X-1a（PDF 1.3）、将四色黑规范化为纯黑 `100% K`、用 `pikepdf` 写入 `TrimBox`/`BleedBox` 并执行零 Java 体检（`OutputIntents`、0 字体、0 RGB、0 `/SMask`、TAC 与极细线检查）；`--region auto` 采“语系优先＋时区冲突提示”。
+5. **SVG 无 CMYK、黑字变四色黑、Linux Ghostscript 权限与出差误选地区标准**
+   - *解法*：`export_cmyk_pdf.py` 兼容 Debian `colord` ICC 配置文件并为 Ghostscript 10.08+ 自动附加 `--permit-file-read` 转 PDF/X-1a（PDF 1.3），将四色黑规范化为纯黑 `100% K`，通过 `pikepdf` 写入 `TrimBox`/`BleedBox`、自动补嵌 `/GTS_PDFX` `/OutputIntents` 并执行零 Java 体检（`OutputIntents`、0 字体、0 RGB、0 `/SMask`、TAC 与极细线检查）；`--region auto` 采“语系优先＋时区冲突提示”。
 6. **无浏览器服务器与写实照片处理**
    - *解法*：预览采用免浏览器 `resvg-py`，PDF 支持 `cairosvg` 备援；整张写实照片直接阻挡，混合版面局部照片绝不描图并先询问用户。
 

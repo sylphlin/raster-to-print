@@ -130,24 +130,24 @@ flowchart TD
 ### Real-World Challenges & How We Solved Them
 
 1. **Tall Posters & Large Boards Become Blurry Thumbnails in Vision Models**
-   - *Challenge*: Gemini 4 allocates a fixed `1,120`-token default budget per image. Feeding a tall `2:5` poster or an `8000×8000` board in one shot shrinks small text until errors become invisible; naive hard cuts slice letters in half.
-   - *Solution*: `inspect_image.py` and `finalize_svg.py` compute an adaptive 2D grid (`1×N`, `M×1`, or `N×N`) scaled to `1536 px` per tile, search `±12%` around each cut line for the quietest whitespace gutter, and add an `8%` overlap buffer.
+   - *Challenge*: Gemini 4 allocates a fixed `1,120`-token default budget per image. Feeding a tall `2:5` poster or an `8000×8000` board in one shot shrinks small text until errors become invisible; naive cuts or bleed-margin expansion slice centered headlines in half.
+   - *Solution*: `inspect_image.py` and `finalize_svg.py` compute the adaptive 2D grid (`1×N`, `M×1`, or `N×N`, `1536 px` per tile) from pre-bleed trim dimensions with `1.25×` short-axis protection, validate whitespace gutter energy within `±12%` (refusing to split an axis with no clean gutter), and add an `8%` overlap buffer.
 
 2. **Brand Logos Break with System Fonts or Leave White Seams**
    - *Challenge*: Recreating logos with `<text>` alters brand typography; standard edge tracing leaves thin white seams between adjacent colors.
    - *Solution*: Logos never use `<text>`. `trace_region.py` uses precompiled `vtracer` stacked spline clustering (no Rust compiler needed) for seamless multi-color logos, and sharp 90° polygons for QR codes.
 
-3. **Minimal Linux Containers Lack CJK Fonts (Causing Tofu Boxes or Crashes)**
-   - *Challenge*: Body text must be outlined from real font files for print sharpness, but slim Linux Docker images often have no CJK fonts—or only a Latin font that renders Chinese characters as empty boxes.
-   - *Solution*: `outline_svg_text.py` uses cross-platform `fonttools` + `uharfbuzz`, verifies CJK `cmap` coverage (`U+4E2D`), and automatically downloads and caches open-source Noto Sans CJK (Regular & Bold) into `~/.cache/raster-to-print/fonts/` when missing.
+3. **Minimal Linux Containers Lack Multi-Script CJK Fonts (Causing Tofu Boxes or Wrong Weights)**
+   - *Challenge*: Body text must be outlined from real font files for print sharpness, but slim Linux containers often lack CJK fonts—or match symbol fonts (such as `Symbola`) or pick Bold for Regular text.
+   - *Solution*: `outline_svg_text.py` uses cross-platform `fonttools` + `uharfbuzz`, rejects symbol/emoji fonts, detects the SVG script (Simplified Chinese, Traditional Chinese, Japanese, or Korean), checks actual character `cmap` coverage (`>= 90%`), separates Regular from Bold weights, and caches the matching open-source Noto Sans CJK (`sc`/`tc`/`jp`/`kr`) in `~/.cache/raster-to-print/fonts/` when missing.
 
 4. **Wide Trace Crops Accidentally Capture Adjacent Text (Double-Drawn Ghosting)**
    - *Challenge*: If a traced icon box extends slightly into nearby copy, the same character gets traced and drawn again as outlined text.
    - *Solution*: `finalize_svg.py` checks bounding-box overlaps between every `vtracer` group and every `<text>` element before outlining, reports the exact overlap in pixels so the crop can be trimmed automatically, and runs the 2D tile visual/QR gate *before* PDF export.
 
-5. **SVG Has No CMYK, Black Prints as 4-Color Ink, and Travelers Hit Wrong Regional Standards**
-   - *Challenge*: Browser PDF exports stay RGB; naive ICC conversion turns black QR codes and small text into blurry 4-color rich black; timezone-only region detection picks the wrong standard while traveling.
-   - *Solution*: `export_cmyk_pdf.py` converts via Ghostscript to PDF/X-1a (`PDF 1.3`, `DeviceCMYK`), normalizes rich black to pure `100% K`, writes `TrimBox`/`BleedBox` via `pikepdf`, and runs lightweight zero-Java preflight checks (`OutputIntents`, `0` fonts, `0` RGB, `0` `/SMask`, TAC > 320%, hairlines < 0.25 pt). `--region auto` prioritizes OS locale over timezone and warns if they differ.
+5. **SVG Has No CMYK, Black Prints as 4-Color Ink, and Linux Ghostscript Needs Strict PDF/X-1a Setup**
+   - *Challenge*: Browser PDF exports stay RGB; naive ICC conversion turns black QR codes and small text into blurry 4-color rich black; Ghostscript 10.08+ `-dSAFER` blocks reading ICC directories or omits `/OutputIntents`; timezone-only region detection picks the wrong standard while traveling.
+   - *Solution*: `export_cmyk_pdf.py` detects regional ICC profiles (including Debian `colord`), passes `--permit-file-read` to Ghostscript for PDF/X-1a (`PDF 1.3`, `DeviceCMYK`), normalizes rich black to pure `100% K`, writes `TrimBox`/`BleedBox` and missing `/GTS_PDFX` `/OutputIntents` via `pikepdf`, and runs zero-Java preflight checks (`OutputIntents`, `0` fonts, `0` RGB, `0` `/SMask`, TAC > 320%, hairlines < 0.25 pt). `--region auto` prioritizes OS locale over timezone and warns if they differ.
 
 6. **Headless Servers Without Chrome & Photographic Content**
    - *Challenge*: Minimal Linux servers often lack Chrome/Chromium; full photographs should not be vectorized.
@@ -179,6 +179,8 @@ raster-to-print/
 │           ├── outline_svg_text.py      # Cross-platform text-to-path engine (FontTools + HarfBuzz)
 │           ├── finalize_svg.py          # One-pass overlap check, outline, bleed & 2D tile QR gate
 │           └── export_cmyk_pdf.py       # Ghostscript CMYK PDF/X-1a export and pikepdf preflight
+├── tests/
+│   └── test_raster_to_print.py  # Offline unit tests for tiling, CJK fonts, and CMYK PDF
 ├── LICENSE
 └── README*.md
 ```

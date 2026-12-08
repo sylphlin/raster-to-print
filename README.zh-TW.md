@@ -130,24 +130,24 @@ flowchart TD
 ### 我們面臨了哪些真實挑戰？如何解決？
 
 1. **長海報或超大展板直接看會糊，硬切又容易把字切一半**
-   - *挑戰*：Gemini 4 對單張圖片預設有 `1,120 tokens` 上限，整張 `2:5` 長海報或 `8000×8000` 展板直接讀取會被縮成模糊縮圖；但若無腦均分硬切，又可能把文字從正中間劈開。
-   - *解法*：`inspect_image.py` 與 `finalize_svg.py` 依模型預算自動算出 2D 網格（`1×N` / `M×1` / `N×N`，每塊對齊 `1536 px`），在預計切線 `±12%` 範圍內自動尋找最空白的留白縫隙下刀，並加上 `8%` 雙向重疊緩衝。
+   - *挑戰*：Gemini 4 對單張圖片預設有 `1,120 tokens` 上限，整張 `2:5` 長海報或 `8000×8000` 展板直接讀取會被縮成模糊縮圖；但若無腦均分硬切，或因加上出血與裁切線邊距跨過切分門檻，就會把置中標題從正中間劈開。
+   - *解法*：`inspect_image.py` 與 `finalize_svg.py` 改以**出血前裁切尺寸**搭配 `1.25×` 短邊保護計算 2D 網格（`1×N` / `M×1` / `N×N`，每塊對齊 `1536 px`），在預計切線 `±12%` 範圍內驗證留白溝槽能量（找不到乾淨留白時拒絕切分短軸），並加上 `8%` 雙向重疊緩衝。
 
 2. **品牌 Logo 絕不能用系統字體硬拼，一般描圖又容易露白縫**
    - *挑戰*：用 `<text>` 模擬公司 Logo 一定會有字形誤差；傳統分色輪廓描圖在相鄰色塊交界處常出現細微白縫。
    - *解法*：明訂 Logo 嚴禁用字體模擬，`trace_region.py` 採用預編譯的 `vtracer` 堆疊樣條曲線（**免裝 Rust**）消除色塊白縫；QR Code 則採 90° 銳利直角多邊形原樣還原並實測掃描。
 
-3. **精簡版 Linux 容器沒有中文字體，轉外框失敗或變豆腐塊**
-   - *挑戰*：內文小字筆畫僅數像素，不能靠描圖、必須用真實字體排版後轉外框；但精簡 Linux 容器往往沒裝中文字體，甚至誤抓純英文字體變成空白或豆腐塊。
-   - *解法*：`outline_svg_text.py` 使用跨平台 `fonttools` + `uharfbuzz`，挑選字體時直接驗證 `cmap` 是否包含中文字（`U+4E2D`）；若本機缺中文字型，自動下載開源思源黑體（Noto Sans CJK Regular / Bold）快取至 `~/.cache/raster-to-print/fonts/`。
+3. **精簡版 Linux 容器缺少中日韓字體，容易誤抓符號字體或粗細錯亂**
+   - *挑戰*：內文小字筆畫僅數像素，不能靠描圖、必須用真實字體排版後轉外框；但精簡 Linux 容器往往沒裝 CJK 字體，甚至誤抓符號字體（如 `Symbola`）或將細體誤配成粗體。
+   - *解法*：`outline_svg_text.py` 使用跨平台 `fonttools` + `uharfbuzz`，會自動排除符號／Emoji 字體、偵測 SVG 實際語系（簡中／繁中／日文／韓文）、驗證實際文字的 `cmap` 覆蓋率（`>= 90%`）並嚴格區分 Regular／Bold；若本機缺字型，自動下載對應語系的開源思源黑體（Noto Sans CJK `sc`/`tc`/`jp`/`kr`）快取至 `~/.cache/raster-to-print/fonts/`。
 
 4. **圖示描圖框切太寬，不小心把旁邊的字一起描進去導致重影**
    - *挑戰*：若局部圖示描圖時裁切範圍稍微碰到鄰近文字，該字會同時存在「描圖層」與「文字外框層」，印出來呈現異常加粗或重影。
    - *解法*：`finalize_svg.py` 在轉外框前自動執行「描圖群組 vs. 文字外框」座標重疊檢查，直接回報重疊像素數方便自動縮框重描，並把高解析 2D 切片視覺與 QR 驗證設為輸出 PDF 前的強制關卡。
 
-5. **SVG 沒有 CMYK、黑字變四色黑毛邊、旅行出差選錯地區印刷規範**
-   - *挑戰*：瀏覽器直出 PDF 仍是 RGB；一般 ICC 轉檔會把純黑轉成四色疊印毛邊；單靠時區判斷地區會讓出差中的設計師選錯印刷標準。
-   - *解法*：`export_cmyk_pdf.py` 透過 Ghostscript 轉成 PDF/X-1a（PDF 1.3、`DeviceCMYK`）、將四色黑正規化為單色純黑 `100% K`、以 `pikepdf` 寫入 `TrimBox`/`BleedBox` 並執行零 Java 輕量體檢（`OutputIntents`、0 字體、0 RGB、0 `/SMask`、TAC > 320% 與極細線 < 0.25 pt 警告）。`--region auto` 採「語系優先＋時區衝突提示」，出差旅行也不會誤選。
+5. **SVG 沒有 CMYK、黑字變四色黑毛邊、Linux Ghostscript 權限與跨區印刷規範**
+   - *挑戰*：瀏覽器直出 PDF 仍是 RGB；一般 ICC 轉檔會把純黑轉成四色疊印毛邊；新版 Ghostscript 10.08+ 的 `-dSAFER` 會封鎖 ICC 讀取或遺漏 `/OutputIntents`；單靠時區判斷地區也會讓出差設計師選錯標準。
+   - *解法*：`export_cmyk_pdf.py` 自動尋找各區 ICC（含 Debian `colord` 內建設定檔）、自動為 Ghostscript 加上 `--permit-file-read` 轉成 PDF/X-1a（PDF 1.3、`DeviceCMYK`）、將四色黑正規化為單色純黑 `100% K`，並透過 `pikepdf` 寫入 `TrimBox`/`BleedBox`、自動補嵌 `/GTS_PDFX` `/OutputIntents` 與執行零 Java 輕量體檢（`OutputIntents`、0 字體、0 RGB、0 `/SMask`、TAC > 320% 與極細線 < 0.25 pt 警告）。`--region auto` 採「語系優先＋時區衝突提示」。
 
 6. **無瀏覽器伺服器環境與寫實照片處理**
    - *挑戰*：精簡 Linux 伺服器常沒安裝 Chrome；寫實攝影圖片也不適合硬轉向量。
@@ -179,6 +179,8 @@ raster-to-print/
 │           ├── outline_svg_text.py      # 跨平台文字轉外框引擎 (FontTools + HarfBuzz)
 │           ├── finalize_svg.py          # 一站式碰撞檢查、轉外框、出血與 2D 切片把關
 │           └── export_cmyk_pdf.py       # Ghostscript CMYK PDF/X-1a 轉檔與 Preflight 檢查
+├── tests/
+│   └── test_raster_to_print.py  # 切片、多語系 CJK 字體與 CMYK PDF 離線單元測試
 ├── LICENSE
 └── README*.md
 ```
