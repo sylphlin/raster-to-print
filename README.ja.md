@@ -32,8 +32,8 @@ flowchart TD
         IN["高解像度ポスター / チラシ<br/>(PNG / JPG)"]:::inputStyle
     end
 
-    subgraph S1["Stage 1: 解像度確認・QRデコード (inspect_image.py)"]
-        INS["サイズ確認と分割クロップ<br/>(可読性確認 + OpenCV QR デコード)"]:::stage1Style
+    subgraph S1["Stage 1: 解像度確認・QRデコード・2D タイル分割 (inspect_image.py)"]
+        INS["サイズ確認・OpenCV QR デコード・適応型 2D タイル分割<br/>(余白溝に沿って 1536 px 単位で分割：縦長/横長/大判正方形対応)"]:::stage1Style
     end
 
     subgraph S2["Stage 2: ロゴ・QR ベクター化 (trace_region.py)"]
@@ -66,6 +66,11 @@ flowchart TD
     CMYK --> OUT_PDF
 ```
 
+1. **高解像度チェック・QR デコード・適応型 2D タイル分割（`inspect_image.py`）**：ピクセル寸法確認と OpenCV QR デコードに加え、Gemini 4 の画像予算（`1,120 tokens`）に合わせて縦長・横長・大判正方形画像を余白溝に沿って自動分割（8% オーバーラップ、各タイル `1536 px`）。
+2. **ロゴのフォント近似禁止（`trace_region.py`）**：企業ロゴやパートナー標章をシステムフォントで代用せず、`vtracer` スタックスプラインで隙間なくトレースし、QR コードは 90° シャープなポリゴンで保持します。
+3. **一括衝突チェック・アウトライン化・塗り足し・2D 検証ゲート（`finalize_svg.py` + `outline_svg_text.py`）**：トレース領域と `<text>` の重なりを自動検出し、全文字をアウトライン化（最小 Linux 環境では Noto Sans CJK を自動キャッシュ）、`3 mm` 塗り足しとトンボを追加し、`resvg-py` 2D プレビュータイルと QR 検証を通過してから PDF へ進みます。
+4. **CMYK PDF/X-1a 出力と自動プリフライト（`export_cmyk_pdf.py`）**：ロケール優先の地域 ICC（`--region auto`）と Ghostscript で PDF 1.3 `DeviceCMYK` へ変換（Chrome 不在時は `cairosvg` フォールバック）、リッチブラックを純黒 `100% K` へ正規化し、`pikepdf` で `OutputIntents`・フォント 0・RGB 0・`/SMask` 0・TAC・極細線を検証します。
+
 ---
 
 ## インストール
@@ -85,7 +90,7 @@ agy plugin install https://github.com/sylphlin/raster-to-print
 > [!IMPORTANT]
 > **画像は必ず `@ファイル`（例：`@poster_highres.png`）またはローカルファイルパスで指定してください。** チャット欄へ直接画像をドラッグ＆ドロップ／貼り付けすると、自動的に低解像度へ圧縮され、小さな文字や QR コードが読み取れなくなります。
 
-文字のアウトライン化、ロゴ／QR トレース、3 mm 塗り足し、トンボ、CMYK PDF/X-1a（Japan Color 2001 Coated）は**すべてデフォルトで有効**です。変更したい項目のみ指定してください。
+文字のアウトライン化、`vtracer` ロゴ／QR トレース、`3 mm` 塗り足し、トンボ、ロケール優先の地域別 CMYK PDF/X-1a（`--region auto`）は**すべてデフォルトで有効**です。変更したい項目のみ指定してください。
 
 ### デフォルト設定一覧
 

@@ -34,8 +34,8 @@ flowchart TD
         IN["High-Resolution Poster / Flyer<br/>(PNG / JPG)"]:::inputStyle
     end
 
-    subgraph S1["Stage 1: Inspection & QR Decode (inspect_image.py)"]
-        INS["Resolution Check & Band Cropping<br/>(Verify Legibility + OpenCV QR Decode)"]:::stage1Style
+    subgraph S1["Stage 1: Inspection, QR Decode & 2D Tiling (inspect_image.py)"]
+        INS["Resolution Check, OpenCV QR Decode & Adaptive 2D Tiles<br/>(Whitespace-Aligned 1536 px Tiles for Tall / Wide / Square)"]:::stage1Style
     end
 
     subgraph S2["Stage 2: Vector Logo & QR Tracing (trace_region.py)"]
@@ -126,9 +126,9 @@ agy plugin install https://github.com/sylphlin/raster-to-print
 > [!IMPORTANT]
 > **Always reference your image using `@file` (for example, `@poster_highres.png`) or its local file path.** Do not paste or drag-and-drop large images directly into the chat input box—chat uploads automatically downscale high-resolution images, which degrades small text and QR codes.
 
-Operate **`raster-to-print`** directly through natural language prompts or `/raster-to-print` in Antigravity. Text outlining, accurate logo/QR tracing, `3 mm` bleed, corner crop marks, and Asia CMYK PDF/X-1a (`Japan Color 2001 Coated` with `TrimBox`/`BleedBox`) are all **enabled by default**—you only need to specify overrides when your print job requires different settings.
+Operate **`raster-to-print`** directly in Antigravity with `/raster-to-print`. All core prepress defaults—text outlining, `vtracer` logo/QR tracing, `3 mm` bleed, corner crop marks, and locale-first regional CMYK PDF/X-1a (`--region auto`)—are enabled automatically:
 
-## Default Settings
+### Default Settings
 
 Running `/raster-to-print @poster_highres.png` automatically outlines all text (`0` `<text>` tags), traces logos via `vtracer`, preserves QR codes, guards against photographic content, and writes `TrimBox`/`BleedBox` with PDF 1.3 preflight checks. The configurable options below can be overridden in your prompt:
 

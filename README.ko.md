@@ -32,8 +32,8 @@ flowchart TD
         IN["고해상도 포스터 / 전단지<br/>(PNG / JPG)"]:::inputStyle
     end
 
-    subgraph S1["Stage 1: 해상도 검증 및 QR 디코딩 (inspect_image.py)"]
-        INS["픽셀 크기 확인 및 영역 크롭<br/>(가독성 확인 + OpenCV QR 디코딩)"]:::stage1Style
+    subgraph S1["Stage 1: 해상도 검증, QR 디코딩 및 2D 타일 분할 (inspect_image.py)"]
+        INS["크기 확인, OpenCV QR 디코딩 및 적응형 2D 타일 분할<br/>(여백 기준 1536 px 분할: 세로/가로/대형 정사각형 지원)"]:::stage1Style
     end
 
     subgraph S2["Stage 2: 로고 및 QR 벡터화 (trace_region.py)"]
@@ -66,6 +66,11 @@ flowchart TD
     CMYK --> OUT_PDF
 ```
 
+1. **고해상도 검증, QR 디코딩 및 적응형 2D 타일 분할 (`inspect_image.py`)**: 픽셀 크기 확인 및 OpenCV QR 디코딩과 함께, Gemini 4 이미지 예산(`1,120 tokens`)에 맞춰 세로형(`1×N`), 가로형(`M×1`), 대형 정사각형(`N×N`) 이미지를 여백 기준으로 자동 분할합니다(8% 오버랩, 타일당 `1536 px`).
+2. **로고 폰트 대체 금지 원칙 (`trace_region.py`)**: 기업 로고나 파트너 마크를 시스템 폰트로 대체하지 않고 `vtracer` 스택 스플라인으로 빈틈없이 트레이싱하며, QR 코드는 90° 직각 폴리곤으로 유지합니다.
+3. **원패스 겹침 검사, 아웃라인, 도련 및 2D 검증 게이트 (`finalize_svg.py` + `outline_svg_text.py`)**: 트레이싱 영역과 `<text>` 겹침을 자동 감지하고, 모든 텍스트를 아웃라인 변환(최소 Linux에서는 Noto Sans CJK 자동 캐시), `3 mm` 도련 및 재단선 추가 후 `resvg-py` 2D 타일 미리보기와 QR 검증을 통과해야 PDF로 진행합니다.
+4. **CMYK PDF/X-1a 내보내기 및 자동 프리플라이트 (`export_cmyk_pdf.py`)**: 로케일 우선 지역 ICC(`--region auto`)와 Ghostscript로 PDF 1.3 `DeviceCMYK` 변환(Chrome 미설치 시 `cairosvg` 폴백), 4도 검정을 순흑 `100% K`로 정규화하며, `pikepdf`로 `OutputIntents`, 폰트 0, RGB 0, `/SMask` 0, TAC 및 세선 여부를 검증합니다.
+
 ---
 
 ## 설치 방법
@@ -75,7 +80,7 @@ agy plugin install https://github.com/sylphlin/raster-to-print
 ```
 
 - **[uv](https://docs.astral.sh/uv/)**: 필요한 Python 패키지를 자동으로 불러옵니다(Rust 설치 불필요).
-- **Google Chrome / Chromium** *(선택 사항: 브라우저가 없으면 `cairosvg`로 PDF 생성, `resvg-py`로 PNG 미리보기를 실행)*。
+- **Google Chrome / Chromium** *(선택 사항: 브라우저가 없으면 `cairosvg`로 PDF 생성, `resvg-py`로 PNG 미리보기를 실행)*.
 - **Ghostscript + ICC Profiles** *(CMYK PDF/X-1a 내보내기 시 필요)*: `sudo apt-get install -y ghostscript icc-profiles` (Linux) 또는 `brew install ghostscript` (macOS).
 
 ---
@@ -85,7 +90,7 @@ agy plugin install https://github.com/sylphlin/raster-to-print
 > [!IMPORTANT]
 > **이미지는 반드시 `@파일`(예: `@poster_highres.png`) 또는 로컬 파일 경로로 지정해 주세요.** 채팅창에 이미지를 직접 드래그/붙여넣기하면 플랫폼이 자동으로 저해상도로 압축하여 작은 글자와 QR 코드가 흐려집니다.
 
-텍스트 아웃라인, 로고/QR 트레이싱, 3 mm 도련, 재단선, CMYK PDF/X-1a(Japan Color 2001 Coated)는 **모두 기본 활성화**되어 있으므로 변경할 옵션만 지정하면 됩니다.
+텍스트 아웃라인, `vtracer` 로고/QR 트레이싱, `3 mm` 도련, 재단선, 로케일 우선 지역 CMYK PDF/X-1a(`--region auto`)는 **모두 기본 활성화**되어 있으므로 변경할 옵션만 지정하면 됩니다.
 
 ### 기본 설정 요약
 

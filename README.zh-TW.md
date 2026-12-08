@@ -34,8 +34,8 @@ flowchart TD
         IN["高解析海報 / DM 原圖<br/>(PNG / JPG)"]:::inputStyle
     end
 
-    subgraph S1["階段 1：解析度把關與 QR 解碼 (inspect_image.py)"]
-        INS["像素尺寸檢查與分段裁切<br/>(確認小字清晰度 + OpenCV QR 解碼)"]:::stage1Style
+    subgraph S1["階段 1：解析度把關、QR 解碼與 2D 切片 (inspect_image.py)"]
+        INS["尺寸檢查、OpenCV QR 解碼與自適應 2D 切片<br/>(沿留白縫隙切出 1536 px 高解析圖塊，支援直/橫/大方圖)"]:::stage1Style
     end
 
     subgraph S2["階段 2：品牌 Logo 與 QR 向量描繪 (trace_region.py)"]
@@ -126,7 +126,7 @@ agy plugin install https://github.com/sylphlin/raster-to-print
 > [!IMPORTANT]
 > **請務必使用 `@檔案`（例如 `@poster_highres.png`）或貼上本機檔案路徑來指定圖片。** 切勿直接把圖片拖曳／貼上至聊天視窗中，因為聊天平台會自動將大圖壓縮成低解析度小圖，導致細小文字與 QR Code 模糊無法辨識。
 
-在 Antigravity 中直接透過自然語言對話或 `/raster-to-print` 即可觸發完整流程。**文字全轉外框、Logo 與 QR Code 原圖描繪、3 mm 滿版出血、四角裁切線，以及亞洲 CMYK PDF/X-1a（`Japan Color 2001 Coated` + `TrimBox`/`BleedBox`）皆為內建預設值**，僅在需要調整規格時才需額外指定：
+在 Antigravity 中直接輸入 `/raster-to-print` 即可觸發完整印前流程；文字轉外框、`vtracer` Logo/QR 描繪、`3 mm` 滿版出血、四角裁切線與語系優先區域 CMYK PDF/X-1a（`--region auto`）皆預設自動套用：
 
 ### 預設規格總覽
 

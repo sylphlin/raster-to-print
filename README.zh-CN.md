@@ -34,8 +34,8 @@ flowchart TD
         IN["高分辨率海报 / 宣传单原图<br/>(PNG / JPG)"]:::inputStyle
     end
 
-    subgraph S1["阶段 1：分辨率把关与 QR 解码 (inspect_image.py)"]
-        INS["像素尺寸检查与分段裁切<br/>(确认小字清晰度 + OpenCV QR 解码)"]:::stage1Style
+    subgraph S1["阶段 1：分辨率把关、QR 解码与 2D 切片 (inspect_image.py)"]
+        INS["尺寸检查、OpenCV QR 解码与自适应 2D 切片<br/>(沿留白缝隙切出 1536 px 高清图块，支持竖/横/大方图)"]:::stage1Style
     end
 
     subgraph S2["阶段 2：品牌 Logo 与 QR 矢量描绘 (trace_region.py)"]
@@ -68,10 +68,10 @@ flowchart TD
     CMYK --> OUT_PDF
 ```
 
-1. **高分辨率把关与 QR 解码（`inspect_image.py`）**：确认像素尺寸并以 OpenCV 解码 QR Code；若图片遭聊天室压缩或属写实照片，Agent 会立即停止并提醒用户。
+1. **高分辨率把关、QR 解码与自适应 2D 切片（`inspect_image.py`）**：确认像素尺寸并以 OpenCV 解码 QR Code；依 Gemini 4 单张 `1,120 tokens` 预算自动将竖式长图（`1×N`）、横向背板（`M×1`）或超大正方形图（`N×N`）沿留白缝隙切块（含 8% 重叠缓冲，每块对齐 `1536 px`）。若图片遭压缩或属写实照片，Agent 会立即停止并提醒用户。
 2. **Logo 零字体模拟规范（`trace_region.py`）**：严禁使用系统字体替代任何公司 Logo 或合作伙伴字标，统一通过 `vtracer` 描绘为无白缝的堆叠矢量路径；QR Code 采用 90° 锐利方块。
-3. **一站式转曲、出血与视觉/QR 把关（`finalize_svg.py` + `outline_svg_text.py`）**：单次命令自动完成文字全转曲（无中文字体时自动缓存开源 Noto Sans CJK）、延伸 `3 mm` 满版出血与四角裁切线，并以 `resvg-py` 渲染预览图与验证 QR Code，通过后再转 PDF。
-4. **CMYK PDF/X-1a 与自动体检（`export_cmyk_pdf.py`）**：转为 PDF 1.3 `DeviceCMYK`（无 Chrome 时自动使用 `cairosvg` 备援），将四色黑规范化为纯黑 `100% K`，写入 `TrimBox` / `BleedBox`，并以 `pikepdf` 验证 `OutputIntents`、零字体、零 RGB、零 `/SMask`、TAC 与极细线。
+3. **一站式碰撞检查、转曲、出血与自适应 2D 切片把关（`finalize_svg.py` + `outline_svg_text.py`）**：单次命令自动检查描图群组与文字是否误重叠（回报精确像素以便缩小裁切重描）、完成文字全转曲（无中文字体时自动缓存开源 Noto Sans CJK）、延伸 `3 mm` 满版出血与四角裁切线，并以 `resvg-py` 输出沿留白缝隙切分的 2D 高清预览切片与验证 QR Code，通过后再转 PDF。
+4. **CMYK PDF/X-1a 与自动体检（`export_cmyk_pdf.py`）**：转为 PDF 1.3 `DeviceCMYK`（语系优先自动选区域 ICC，无 Chrome 时自动使用 `cairosvg` 备援），将四色黑规范化为纯黑 `100% K`，写入 `TrimBox` / `BleedBox`，并以 `pikepdf` 验证 `OutputIntents`、零字体、零 RGB、零 `/SMask`、TAC 与极细线。
 
 ---
 
@@ -94,7 +94,7 @@ agy plugin install https://github.com/sylphlin/raster-to-print
 > [!IMPORTANT]
 > **请务必使用 `@文件`（例如 `@poster_highres.png`）或粘贴本地文件路径来指定图片。** 切勿直接将图片拖拽或粘贴到聊天窗口中，因为聊天平台会自动将大图压缩成低分辨率小图，导致小字与 QR Code 模糊无法识别。
 
-在 Antigravity 中直接通过自然语言对话或 `/raster-to-print` 即可触发完整流程（**文字全转曲、Logo/QR 原图描绘、3 mm 出血、四角裁切线与亚洲 CMYK PDF/X-1a 均为默认开启**）：
+在 Antigravity 中直接输入 `/raster-to-print` 即可触发完整印前流程；文字全转曲、`vtracer` Logo/QR 描绘、`3 mm` 满版出血、四角裁切线与语系优先区域 CMYK PDF/X-1a（`--region auto`）均默认自动套用：
 
 ### 默认规格总览
 
