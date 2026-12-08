@@ -68,9 +68,9 @@ flowchart TD
     CMYK --> OUT_PDF
 ```
 
-1. **高解析把關與 QR 解碼（`inspect_image.py`）**：確認像素尺寸並以 OpenCV 解碼 QR Code；若圖片遭聊天室壓縮或屬寫實照片，Agent 會立即停止並提醒使用者。
+1. **高解析把關、QR 解碼與自適應 2D 切片（`inspect_image.py`）**：確認像素尺寸並以 OpenCV 解碼 QR Code；依 Gemini 4 單張 `1,120 tokens` 預算自動將直式長圖（`1×N`）、橫向背板（`M×1`）或超大正方形圖（`N×N`）沿留白縫隙切塊（含 8% 重疊緩衝，每塊對齊 `1536 px`）。若圖片遭壓縮或屬寫實照片，Agent 會立即停止並提醒使用者。
 2. **Logo 零字體模擬規範（`trace_region.py`）**：嚴禁以系統字體替代任何公司 Logo 或合作夥伴字標，一律透過 `vtracer` 描繪成無白縫的堆疊向量路徑；QR Code 採 90° 銳利方格。
-3. **一站式碰撞檢查、轉外框、出血與高解析分段把關（`finalize_svg.py` + `outline_svg_text.py`）**：單次指令自動檢查描圖群組與文字是否誤重疊（回報精確像素以便縮小裁切重描）、完成文字全轉外框（無中文字型時自動快取開源 Noto Sans CJK）、延伸 `3 mm` 滿版出血與四角裁切線，並以 `resvg-py` 輸出高解析分段預覽圖與驗證 QR Code，通過後才轉 PDF。
+3. **一站式碰撞檢查、轉外框、出血與自適應 2D 切片把關（`finalize_svg.py` + `outline_svg_text.py`）**：單次指令自動檢查描圖群組與文字是否誤重疊（回報精確像素以便縮小裁切重描）、完成文字全轉外框（無中文字型時自動快取開源 Noto Sans CJK）、延伸 `3 mm` 滿版出血與四角裁切線，並以 `resvg-py` 輸出沿留白縫隙切分的 2D 高解析預覽切片與驗證 QR Code，通過後才轉 PDF。
 4. **CMYK PDF/X-1a 與自動體檢（`export_cmyk_pdf.py`）**：轉為 PDF 1.3 `DeviceCMYK`（語系優先自動選區域 ICC，無 Chrome 時改用 `cairosvg` 備援），將四色黑正規化為純黑 `100% K`，寫入 `TrimBox` / `BleedBox`，並以 `pikepdf` 驗證 `OutputIntents`、零字體、零 RGB、零 `/SMask`、TAC 與極細線。
 
 ---

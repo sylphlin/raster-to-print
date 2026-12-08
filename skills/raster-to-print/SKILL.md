@@ -17,12 +17,12 @@ Convert a high-resolution raster poster, flyer, or infographic into a print-read
 
 ### Step 1: Inspect Resolution, Decode QR Codes & Visually Assess Content
 
-Run `scripts/inspect_image.py` to check dimensions, decode QR codes, and save horizontal band crops:
+Run `scripts/inspect_image.py` to check dimensions, decode QR codes, and save adaptive 2D whitespace-aligned tiles (`1xN` tall, `Mx1` wide, `NxN` large square, resized to `1536 px` per tile for Gemini 4's `1,120`-token image budget):
 
 ```bash
-uv run --with pillow --with opencv-python-headless \
+uv run --with pillow --with numpy --with opencv-python-headless \
   python3 ~/.gemini/config/plugins/raster-to-print/skills/raster-to-print/scripts/inspect_image.py \
-  --image /path/to/original.png --crop-dir /tmp/svg_crops
+  --image /path/to/original.png --crop-dir /tmp/svg_tiles
 ```
 
 - **Downscaled Upload Guard**: If the image was downscaled by a chat upload (blurry small text or unreadable QR code), stop and ask the user for `@file` or the local path to the high-resolution original.
@@ -51,16 +51,16 @@ uv run --with pillow --with numpy --with scikit-image --with vtracer \
 
 ### Step 4: Finalize SVG & Visual / QR Gate (`finalize_svg.py`)
 
-Run `scripts/finalize_svg.py` to check traced-group vs. text bounding-box overlaps, outline all text (`0` `<text>` remaining), extend full-bleed background (`--bleed-mm 3`), add corner crop marks (`--crop-marks` default), render a browser-free `resvg-py` preview PNG plus high-resolution horizontal band crops (for tall posters), and verify QR code decoding in a single pass:
+Run `scripts/finalize_svg.py` to check traced-group vs. text bounding-box overlaps, outline all text (`0` `<text>` remaining), extend full-bleed background (`--bleed-mm 3`), add corner crop marks (`--crop-marks` default), render a browser-free `resvg-py` preview PNG plus adaptive 2D whitespace-aligned tiles (`<stem>_preview_tile_r*_c*.png`), and verify QR code decoding in a single pass:
 
 ```bash
-uv run --with fonttools --with uharfbuzz --with resvg-py --with pillow --with opencv-python-headless \
+uv run --with fonttools --with uharfbuzz --with resvg-py --with pillow --with numpy --with opencv-python-headless \
   python3 ~/.gemini/config/plugins/raster-to-print/skills/raster-to-print/scripts/finalize_svg.py \
   /path/to/poster_raw.svg --bleed-mm 3 --crop-marks
 ```
 
 - **Act on `[Overlap WARNING]`**: If `finalize_svg.py` reports that a traced group overlaps an adjacent `<text>` element by `N px`, shrink `trace_region.py --w` or `--h` accordingly and re-trace before continuing.
-- **Inspect High-Res Band Previews**: For tall posters, ALWAYS inspect `<stem>_preview_band_1..N.png` (not just the compressed full-poster overview) to confirm zero ghosted/double-drawn glyphs, zero text overlap, accurate logos, and valid `[QR Verify PASS]`. Fix any issues in Steps 2–3 before exporting PDF.
+- **Inspect High-Res 2D Preview Tiles**: Whenever `<stem>_preview_tile_r*_c*.png` files are generated (tall posters, wide banners, or large square boards), ALWAYS inspect the tiles (not just the compressed full overview) to confirm zero ghosted/double-drawn glyphs, zero text overlap, accurate logos, and valid `[QR Verify PASS]`. Fix any issues in Steps 2–3 before exporting PDF.
 
 ### Step 5: Export CMYK PDF/X-1a & Preflight (`export_cmyk_pdf.py`)
 

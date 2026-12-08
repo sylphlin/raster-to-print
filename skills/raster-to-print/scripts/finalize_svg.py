@@ -247,8 +247,8 @@ def add_bleed_and_marks(input_svg: str, output_svg: str, bleed_mm: float, crop_m
     print(f"[Bleed] {output_svg} | Trim: {trim_w_mm:.2f}x{trim_h_mm:.2f}mm | Bleed: {bleed_mm:.1f}mm")
 
 
-def render_preview(svg_path: str, stem: str, width: int) -> None:
-    """Render SVG via resvg-py, save full preview + high-res horizontal bands (for tall posters), and verify QR."""
+def render_preview(svg_path: str, stem: str, max_tile_px: int) -> None:
+    """Render SVG via resvg-py scaled for full tile clarity, slice adaptive 2D tiles, and verify QR."""
     with open(svg_path, encoding="utf-8") as f:
         svg_str = f.read()
 
@@ -256,33 +256,38 @@ def render_preview(svg_path: str, stem: str, width: int) -> None:
     if vb_m:
         parts = [float(v) for v in vb_m.group(1).split()]
         vw, vh = parts[2], parts[3]
-        target_h = max(1, int(round(width * vh / vw)))
-        svg_norm = re.sub(r'(<svg[^>]*\bwidth=")[^"]+(")', rf"\g<1>{width}\g<2>", svg_str, count=1)
+        cols, rows = inspect_image.compute_tile_grid(vw, vh)
+        # Scale render canvas so every tile has ~max_tile_px on its long edge (capped at 6144 px)
+        target_w = min(6144, max(max_tile_px, cols * max_tile_px))
+        target_h = int(round(target_w * vh / vw))
+        if target_h > 6144:
+            target_h = 6144
+            target_w = max(1, int(round(target_h * vw / vh)))
+        svg_norm = re.sub(r'(<svg[^>]*\bwidth=")[^"]+(")', rf"\g<1>{target_w}\g<2>", svg_str, count=1)
         svg_norm = re.sub(r'(<svg[^>]*\bheight=")[^"]+(")', rf"\g<1>{target_h}\g<2>", svg_norm, count=1)
-        png_bytes = resvg_py.svg_to_bytes(svg_string=svg_norm, width=width, height=target_h)
+        png_bytes = resvg_py.svg_to_bytes(svg_string=svg_norm, width=target_w, height=target_h)
     else:
-        png_bytes = resvg_py.svg_to_bytes(svg_string=svg_str, width=width)
+        cols, rows = 1, 1
+        png_bytes = resvg_py.svg_to_bytes(svg_string=svg_str, width=max_tile_px)
 
     preview_png = f"{stem}_preview.png"
     with open(preview_png, "wb") as f:
         f.write(bytes(png_bytes))
-    print(f"[Preview] Rendered {preview_png} ({len(png_bytes)} bytes)")
+    print(f"[Preview] Rendered {preview_png} ({len(png_bytes)} bytes, grid={cols}x{rows})")
 
-    # Slice tall graphics into crisp horizontal bands so vision models inspect text at full width
+    # Slice into adaptive 2D whitespace-aligned tiles (1xN tall, Mx1 wide, NxN large square)
     img = Image.open(io.BytesIO(bytes(png_bytes)))
-    pw, ph = img.size
-    if ph / pw > 1.35:
-        n_bands = max(2, min(6, round(ph / (pw * 0.55))))
-        band_h = ph // n_bands
-        overlap = int(band_h * 0.08)
-        band_paths: list[str] = []
-        for idx in range(n_bands):
-            y0 = max(0, idx * band_h - (overlap if idx > 0 else 0))
-            y1 = ph if idx == n_bands - 1 else min(ph, (idx + 1) * band_h + overlap)
-            bp = f"{stem}_preview_band_{idx + 1}.png"
-            img.crop((0, y0, pw, y1)).save(bp)
-            band_paths.append(bp)
-        print(f"[Preview Bands] Saved {len(band_paths)} high-res bands ({band_paths[0]} .. {band_paths[-1]})")
+    out_dir = os.path.dirname(os.path.abspath(stem))
+    base_name = os.path.basename(stem)
+    tiles = inspect_image.slice_image_tiles(
+        img,
+        out_dir=out_dir,
+        prefix=f"{base_name}_preview_tile",
+        max_tile_px=max_tile_px,
+        grid_override=(cols, rows),
+    )
+    if tiles:
+        print(f"[Preview Tiles] Saved {len(tiles)} high-res tiles ({tiles[0]} .. {tiles[-1]})")
 
     qr_list = inspect_image.decode_qr_codes(preview_png)
     if qr_list:
@@ -300,7 +305,7 @@ def main() -> None:
     parser.add_argument("--crop-marks", dest="crop_marks", action="store_true", default=True)
     parser.add_argument("--no-crop-marks", dest="crop_marks", action="store_false")
     parser.add_argument("--dpi", type=float, default=300.0, help="Reference DPI if SVG lacks mm units")
-    parser.add_argument("--preview-width", type=int, default=1600, help="Preview PNG width in px (default: 1600)")
+    parser.add_argument("--tile-px", type=int, default=1536, help="Target long-edge px per preview tile (default: 1536)")
     parser.add_argument("--cjk-font", default=None, help="Optional explicit CJK font path")
     parser.add_argument("--latin-font", default=None, help="Optional explicit Latin font path")
     args = parser.parse_args()
@@ -336,8 +341,8 @@ def main() -> None:
     # 3. Add bleed & corner crop marks
     add_bleed_and_marks(outlined_svg, bleed_svg, args.bleed_mm, args.crop_marks, args.dpi)
 
-    # 4. Render full preview + high-res horizontal bands (for tall posters) and verify QR codes
-    render_preview(bleed_svg, stem, args.preview_width)
+    # 4. Render full preview + adaptive 2D whitespace-aligned tiles and verify QR codes
+    render_preview(bleed_svg, stem, args.tile_px)
 
 
 if __name__ == "__main__":
