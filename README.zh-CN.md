@@ -98,13 +98,13 @@ flowchart TD
     end
 
     subgraph S2["阶段 2：品牌 Logo 与 QR 矢量描绘 (trace_region.py)"]
-        LOGO["公司 Logo 与多色图标<br/>(VTracer 堆叠样条拟合 — 零白缝)"]:::stage2Style
+        LOGO["公司 Logo 与多色图标<br/>(自动 2x/4x 超采样 + VTracer + 保真度把关)"]:::stage2Style
         QR["QR Code 黑白方块<br/>(90 度锐利直角多边形)"]:::stage2Style
     end
 
     subgraph S3["阶段 3：分层重建与一站式定稿验证 (finalize_svg.py)"]
         LAY["图层化矢量重建<br/>(300 DPI 物理 mm 尺寸 + 渐变 + 卡片)"]:::stage3Style
-        FIN["一次完成：碰撞检查 + 转曲 + 3mm 出血 + 2D 切片与 QR 把关<br/>(FontTools 零文字 + resvg-py 渲染验证)"]:::stage3Style
+        FIN["一次完成：碰撞检查 + 转曲 + 3mm 出血 + 双层视觉差异与 QR 把关<br/>(FontTools 零文字 + resvg-py 渲染与差异热图验证)"]:::stage3Style
         LAY --> FIN
     end
 
@@ -131,12 +131,12 @@ flowchart TD
 
 1. **长海报或超大展板直接看会糊，硬切又容易把字切一半**
    - *解法*：`inspect_image.py` 与 `finalize_svg.py` 依 Gemini 4 单张 `1,120 tokens` 预算，按**出血前裁切尺寸**搭配 `1.25×` 短边保护算出 2D 网格（`1×N` / `M×1` / `N×N`，每块 `1536 px`），在预计切线 `±12%` 范围内校验留白缝隙能量（无干净留白时拒绝切分短轴），并附带 `8%` 重叠缓冲。
-2. **品牌 Logo 不能用系统字体硬拼，一般描图又容易露白缝**
-   - *解法*：严禁用 `<text>` 模拟 Logo，改用预编译的 `vtracer` 堆叠样条曲线（**免装 Rust**）消除色块白缝；QR Code 采用 90° 锐利多边形原样还原并自动验证扫描。
+2. **品牌 Logo 不能用系统字体硬拼，小图描图又容易笔画膨胀或露白缝**
+   - *解法*：严禁用 `<text>` 模拟 Logo，`trace_region.py` 结合 RGBA 50% 抗锯齿切分、小图自动 `2×`/`4×` 超采样与 `vtracer` 堆叠样条消除白缝；描图后通过 `resvg-py` 回渲染校验数学保真度（`IoU`、`AreaRatio`、`MAE`）并自动校准笔画粗细，异常时输出三栏差异热图；QR Code 采用 90° 锐利多边形原样还原并验证扫描。
 3. **精简版 Linux 容器缺少中日韩字体，容易误抓符号字体或粗细错乱**
    - *解法*：`outline_svg_text.py` 采用跨平台 `fonttools` + `uharfbuzz`，自动排除符号／Emoji 字体（如 `Symbola`），按 SVG 实际语系（简中／繁中／日文／韩文）校验实际文字 `cmap` 覆盖率（`>= 90%`）并区分 Regular／Bold；若本机缺失，自动下载对应语系的开源思源黑体（Noto Sans CJK `sc`/`tc`/`jp`/`kr`）缓存至 `~/.cache/raster-to-print/fonts/`。
-4. **描图框切太宽误吃旁边文字导致重影**
-   - *解法*：`finalize_svg.py` 内建描图群组与文字外框的碰撞检测（回报精确重叠像素数以便缩框重描），并将 2D 高清切片视觉与 QR 验证排在导出 PDF 之前。
+4. **描图框切太宽误吃旁边文字导致重影，以及全页排版偏移难察觉**
+   - *解法*：`finalize_svg.py` 内建描图群组与文字外框的碰撞检测，并支持 `--source-image` 双层视觉差异比对（Tier 1 严格校验 Logo/QR 区域保真度，Tier 2 柔化网格校验全页结构布局并生成 `<stem>_diff.png` 红色差异热图），与 2D 高清切片和 QR 验证一并作为导出 PDF 前的把关环节。
 5. **SVG 无 CMYK、黑字变四色黑、Linux Ghostscript 权限与出差误选地区标准**
    - *解法*：`export_cmyk_pdf.py` 兼容 Debian `colord` ICC 配置文件并为 Ghostscript 10.08+ 自动附加 `--permit-file-read` 转 PDF/X-1a（PDF 1.3），将四色黑规范化为纯黑 `100% K`，通过 `pikepdf` 写入 `TrimBox`/`BleedBox`、自动补嵌 `/GTS_PDFX` `/OutputIntents` 并执行零 Java 体检（`OutputIntents`、0 字体、0 RGB、0 `/SMask`、TAC 与极细线检查）；`--region auto` 采“语系优先＋时区冲突提示”。
 6. **无浏览器服务器与写实照片处理**

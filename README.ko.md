@@ -98,13 +98,13 @@ flowchart TD
     end
 
     subgraph S2["Stage 2: 로고 및 QR 벡터화 (trace_region.py)"]
-        LOGO["기업 로고 및 다색 아이콘<br/>(VTracer 스택 스플라인)"]:::stage2Style
+        LOGO["기업 로고 및 다색 아이콘<br/>(자동 2x/4x 슈퍼샘플링 + VTracer + 충실도 검증)"]:::stage2Style
         QR["QR 코드 모듈<br/>(90도 직각 폴리곤)"]:::stage2Style
     end
 
     subgraph S3["Stage 3: 레이어 재구성 및 원패스 마무리 검증 (finalize_svg.py)"]
         LAY["레이어 기반 벡터 재구성<br/>(300 DPI mm 규격 + 그라데이션)"]:::stage3Style
-        FIN["원패스 겹침 검사 + 아웃라인 + 3mm 도련 + 2D 검증<br/>(FontTools + resvg-py)"]:::stage3Style
+        FIN["원패스 겹침 검사 + 아웃라인 + 3mm 도련 + 2단계 시각 차이 검증<br/>(FontTools + resvg-py)"]:::stage3Style
         LAY --> FIN
     end
 
@@ -131,12 +131,12 @@ flowchart TD
 
 1. **긴 포스터나 대형 보드는 통째로 보면 흐려지고, 단순 분할은 글자를 반으로 자름**
    - *해결*: Gemini 4 이미지 예산(`1,120 tokens`)에 맞춰 재단 전 실제 크기와 `1.25×` 단변 보호 기준으로 `1536 px` 단위의 2D 그리드를 계산합니다. 절단선 `±12%` 구간에서 여백 에너지를 검증해(깨끗한 여백이 없으면 단변 분할 중단) `8%` 오버랩을 적용합니다.
-2. **로고를 시스템 폰트로 대체하면 왜곡되고, 일반 트레이싱은 색 경계에 흰 틈이 생김**
-   - *해결*: 로고에는 `<text>`를 금지하고 Rust 설치가 필요 없는 `vtracer` 스택 스플라인으로 빈틈없이 트레이싱하며, QR 코드는 90° 직각 폴리곤으로 유지합니다.
+2. **로고를 폰트로 대체하면 왜곡되고, 작은 로고 트레이싱은 획 번짐과 흰 틈이 생김**
+   - *해결*: 로고에는 `<text>`를 금지하고 50% 안티앨리어싱 임계값, 자동 `2×`/`4×` 슈퍼샘플링, `vtracer` 스택 스플라인으로 빈틈없이 트레이싱합니다. 이후 `resvg-py`로 다시 렌더링해 `IoU`·면적비·색차(`MAE`)를 검증·자동 보정하며, QR 코드는 90° 직각 폴리곤으로 유지합니다.
 3. **최소 Linux 환경에 다국어 CJK 폰트가 없어 기호 폰트 오선택이나 굵기 오류가 발생함**
    - *해결*: `fonttools` + `uharfbuzz`로 기호/이모지 폰트(`Symbola` 등)를 제외하고, SVG 실제 텍스트에서 언어(간체·번체·일본어·한국어)를 감지해 `cmap` 커버리지(`>= 90%`)와 Regular/Bold를 구분합니다. 로컬에 없으면 해당 언어의 오픈소스 Noto Sans CJK(`sc`/`tc`/`jp`/`kr`)를 `~/.cache/raster-to-print/fonts/`에 자동 캐시합니다.
-4. **트레이싱 영역이 넓어 인접 텍스트가 이중으로 겹쳐 그려지는 문제**
-   - *해결*: `finalize_svg.py`가 트레이싱 그룹과 `<text>`의 경계 겹침을 픽셀 단위로 경고하며, PDF 내보내기 전에 2D 타일 시각/QR 검증을 먼저 수행합니다.
+4. **트레이싱 영역 겹침에 의한 이중 렌더링 및 전체 레이아웃 틀어짐**
+   - *해결*: `finalize_svg.py`가 트레이싱 그룹과 `<text>`의 경계 겹침을 픽셀 단위로 경고하며, `--source-image` 옵션으로 2단계 시각 차이 검증(Tier 1: 로고/QR 정밀 비교, Tier 2: 전체 구조 비교 및 3패널 붉은 차이 히트맵 `<stem>_diff.png`)과 2D 타일/QR 검증을 먼저 수행합니다.
 5. **SVG의 CMYK 미지원, 4도 검정 번짐, Linux Ghostscript 권한 오류 및 출장 중 지역 오선택**
    - *해결*: Debian `colord` ICC 프로파일 탐색과 Ghostscript 10.08+ `--permit-file-read`를 지원하여 PDF/X-1a(PDF 1.3)로 변환하고 리치 블랙을 순흑 `100% K`로 정규화합니다. `pikepdf`로 `TrimBox`/`BleedBox`와 누락된 `/GTS_PDFX` `/OutputIntents`를 자동 삽입하고 Java 없는 프리플라이트를 수행하며, `--region auto`는 시간대보다 OS 로케일을 우선합니다.
 6. **Chrome 없는 서버 환경 및 사진 콘텐츠 처리**

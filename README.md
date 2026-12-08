@@ -98,13 +98,13 @@ flowchart TD
     end
 
     subgraph S2["Stage 2: Vector Logo & QR Tracing (trace_region.py)"]
-        LOGO["Brand Logos & Multi-Color Icons<br/>(VTracer Stacked Splines — Zero Gaps)"]:::stage2Style
+        LOGO["Brand Logos & Multi-Color Icons<br/>(Auto 2x/4x Supersampling + VTracer + Fidelity Gate)"]:::stage2Style
         QR["QR Code Modules<br/>(90-Degree Sharp Polygons)"]:::stage2Style
     end
 
     subgraph S3["Stage 3: Layered SVG & Unified Finalization (finalize_svg.py)"]
         LAY["Layered Vector Reconstruction<br/>(300 DPI mm Dimensions + Gradients + Cards)"]:::stage3Style
-        FIN["One-Pass Overlap Check, Outlining, Bleed & 2D Tile Gate<br/>(FontTools 0-Text + 3 mm Bleed + resvg-py QR Check)"]:::stage3Style
+        FIN["One-Pass Overlap Check, Outlining, Bleed & Visual Diff Gate<br/>(FontTools 0-Text + 3 mm Bleed + 2-Tier Diff & QR Check)"]:::stage3Style
         LAY --> FIN
     end
 
@@ -133,17 +133,17 @@ flowchart TD
    - *Challenge*: Gemini 4 allocates a fixed `1,120`-token default budget per image. Feeding a tall `2:5` poster or an `8000×8000` board in one shot shrinks small text until errors become invisible; naive cuts or bleed-margin expansion slice centered headlines in half.
    - *Solution*: `inspect_image.py` and `finalize_svg.py` compute the adaptive 2D grid (`1×N`, `M×1`, or `N×N`, `1536 px` per tile) from pre-bleed trim dimensions with `1.25×` short-axis protection, validate whitespace gutter energy within `±12%` (refusing to split an axis with no clean gutter), and add an `8%` overlap buffer.
 
-2. **Brand Logos Break with System Fonts or Leave White Seams**
-   - *Challenge*: Recreating logos with `<text>` alters brand typography; standard edge tracing leaves thin white seams between adjacent colors.
-   - *Solution*: Logos never use `<text>`. `trace_region.py` uses precompiled `vtracer` stacked spline clustering (no Rust compiler needed) for seamless multi-color logos, and sharp 90° polygons for QR codes.
+2. **Brand Logos Break with System Fonts, Bloat Thin Strokes, or Leave White Seams**
+   - *Challenge*: Recreating logos with `<text>` alters brand typography; standard edge tracing leaves thin white seams between adjacent colors or distorts thin wordmarks on small crops.
+   - *Solution*: Logos never use `<text>`. `trace_region.py` applies RGBA-aware 50% anti-aliasing thresholding, automatic `2×`/`4×` sub-pixel supersampling, and `vtracer` stacked spline clustering. It then renders the traced SVG back through `resvg-py` to verify pixel fidelity (`IoU`, `AreaRatio`, and `Color MAE`), auto-calibrates stroke weight once if needed, and outputs a 3-panel diff heatmap on failure. QR codes use sharp 90° polygons.
 
 3. **Minimal Linux Containers Lack Multi-Script CJK Fonts (Causing Tofu Boxes or Wrong Weights)**
    - *Challenge*: Body text must be outlined from real font files for print sharpness, but slim Linux containers often lack CJK fonts—or match symbol fonts (such as `Symbola`) or pick Bold for Regular text.
    - *Solution*: `outline_svg_text.py` uses cross-platform `fonttools` + `uharfbuzz`, rejects symbol/emoji fonts, detects the SVG script (Simplified Chinese, Traditional Chinese, Japanese, or Korean), checks actual character `cmap` coverage (`>= 90%`), separates Regular from Bold weights, and caches the matching open-source Noto Sans CJK (`sc`/`tc`/`jp`/`kr`) in `~/.cache/raster-to-print/fonts/` when missing.
 
-4. **Wide Trace Crops Accidentally Capture Adjacent Text (Double-Drawn Ghosting)**
-   - *Challenge*: If a traced icon box extends slightly into nearby copy, the same character gets traced and drawn again as outlined text.
-   - *Solution*: `finalize_svg.py` checks bounding-box overlaps between every `vtracer` group and every `<text>` element before outlining, reports the exact overlap in pixels so the crop can be trimmed automatically, and runs the 2D tile visual/QR gate *before* PDF export.
+4. **Wide Trace Crops Cause Ghosted Text & Layout Shifts Go Unnoticed**
+   - *Challenge*: If a traced icon box extends slightly into nearby copy, the same character gets traced and drawn again as outlined text; missing blocks or shifted logos are hard to spot in a compressed overview.
+   - *Solution*: `finalize_svg.py` checks bounding-box overlaps between every `vtracer` group (including scaled transforms) and every `<text>` element before outlining. With `--source-image`, it runs a two-tier visual diff gate—Tier 1 strict pixel fidelity (`IoU`, `AreaRatio`, `MAE`) on every traced logo/QR region and Tier 2 coarse blurred layout checks—and outputs a 3-panel red diff heatmap (`<stem>_diff.png`) plus 2D preview tiles and QR verification *before* PDF export.
 
 5. **SVG Has No CMYK, Black Prints as 4-Color Ink, and Linux Ghostscript Needs Strict PDF/X-1a Setup**
    - *Challenge*: Browser PDF exports stay RGB; naive ICC conversion turns black QR codes and small text into blurry 4-color rich black; Ghostscript 10.08+ `-dSAFER` blocks reading ICC directories or omits `/OutputIntents`; timezone-only region detection picks the wrong standard while traveling.
@@ -175,12 +175,12 @@ raster-to-print/
 │       ├── SKILL.md             # Agent Skill specification
 │       └── scripts/
 │           ├── inspect_image.py         # Resolution check, QR decode & adaptive 2D tiling
-│           ├── trace_region.py          # VTracer logo tracing and sharp QR module tracing
+│           ├── trace_region.py          # Auto-supersampled VTracer logo tracing, fidelity gate & QR paths
 │           ├── outline_svg_text.py      # Cross-platform text-to-path engine (FontTools + HarfBuzz)
-│           ├── finalize_svg.py          # One-pass overlap check, outline, bleed & 2D tile QR gate
+│           ├── finalize_svg.py          # One-pass overlap check, outline, bleed, 2-tier visual diff & QR gate
 │           └── export_cmyk_pdf.py       # Ghostscript CMYK PDF/X-1a export and pikepdf preflight
 ├── tests/
-│   └── test_raster_to_print.py  # Offline unit tests for tiling, CJK fonts, and CMYK PDF
+│   └── test_raster_to_print.py  # Offline unit tests for tiling, logo fidelity, CJK fonts, and CMYK PDF
 ├── LICENSE
 └── README*.md
 ```

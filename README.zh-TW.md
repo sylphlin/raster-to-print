@@ -98,13 +98,13 @@ flowchart TD
     end
 
     subgraph S2["階段 2：品牌 Logo 與 QR 向量描繪 (trace_region.py)"]
-        LOGO["公司 Logo 與多色圖示<br/>(VTracer 堆疊樣條擬合 — 零白縫)"]:::stage2Style
+        LOGO["公司 Logo 與多色圖示<br/>(自動 2x/4x 超取樣 + VTracer + 保真度把關)"]:::stage2Style
         QR["QR Code 黑白方塊<br/>(90 度銳利直角多邊形)"]:::stage2Style
     end
 
     subgraph S3["階段 3：分層重建與一站式定稿驗證 (finalize_svg.py)"]
         LAY["圖層化向量重建<br/>(300 DPI 實體 mm 尺寸 + 漸層 + 卡片)"]:::stage3Style
-        FIN["一次完成：碰撞檢查 + 轉外框 + 3mm 出血 + 2D 切片與 QR 把關<br/>(FontTools 零文字 + resvg-py 渲染驗證)"]:::stage3Style
+        FIN["一次完成：碰撞檢查 + 轉外框 + 3mm 出血 + 雙層視覺差異與 QR 把關<br/>(FontTools 零文字 + resvg-py 渲染與差異熱圖驗證)"]:::stage3Style
         LAY --> FIN
     end
 
@@ -133,17 +133,17 @@ flowchart TD
    - *挑戰*：Gemini 4 對單張圖片預設有 `1,120 tokens` 上限，整張 `2:5` 長海報或 `8000×8000` 展板直接讀取會被縮成模糊縮圖；但若無腦均分硬切，或因加上出血與裁切線邊距跨過切分門檻，就會把置中標題從正中間劈開。
    - *解法*：`inspect_image.py` 與 `finalize_svg.py` 改以**出血前裁切尺寸**搭配 `1.25×` 短邊保護計算 2D 網格（`1×N` / `M×1` / `N×N`，每塊對齊 `1536 px`），在預計切線 `±12%` 範圍內驗證留白溝槽能量（找不到乾淨留白時拒絕切分短軸），並加上 `8%` 雙向重疊緩衝。
 
-2. **品牌 Logo 絕不能用系統字體硬拼，一般描圖又容易露白縫**
-   - *挑戰*：用 `<text>` 模擬公司 Logo 一定會有字形誤差；傳統分色輪廓描圖在相鄰色塊交界處常出現細微白縫。
-   - *解法*：明訂 Logo 嚴禁用字體模擬，`trace_region.py` 採用預編譯的 `vtracer` 堆疊樣條曲線（**免裝 Rust**）消除色塊白縫；QR Code 則採 90° 銳利直角多邊形原樣還原並實測掃描。
+2. **品牌 Logo 絕不能用系統字體硬拼，小圖描圖又容易筆畫膨脹或露白縫**
+   - *挑戰*：用 `<text>` 模擬公司 Logo 一定會有字形誤差；傳統描圖除了容易在色塊交界留白縫，小尺寸 Logo 與細字標也常因抗鋸齒邊緣導致筆畫變粗或失真。
+   - *解法*：明訂 Logo 嚴禁用字體模擬。`trace_region.py` 採用支援 RGBA 的 50% 抗鋸齒自適應切分、小圖自動 `2×`/`4×` 次像素超取樣與 `vtracer` 堆疊樣條曲線消除白縫；描圖後以 `resvg-py` 回渲染並計算數學保真度（`IoU`、筆畫面積比 `AreaRatio`、色差 `MAE`），必要時自動執行一次閾值校正，失敗時輸出三欄式差異熱圖。QR Code 則採 90° 銳利直角多邊形原樣還原並實測掃描。
 
 3. **精簡版 Linux 容器缺少中日韓字體，容易誤抓符號字體或粗細錯亂**
    - *挑戰*：內文小字筆畫僅數像素，不能靠描圖、必須用真實字體排版後轉外框；但精簡 Linux 容器往往沒裝 CJK 字體，甚至誤抓符號字體（如 `Symbola`）或將細體誤配成粗體。
    - *解法*：`outline_svg_text.py` 使用跨平台 `fonttools` + `uharfbuzz`，會自動排除符號／Emoji 字體、偵測 SVG 實際語系（簡中／繁中／日文／韓文）、驗證實際文字的 `cmap` 覆蓋率（`>= 90%`）並嚴格區分 Regular／Bold；若本機缺字型，自動下載對應語系的開源思源黑體（Noto Sans CJK `sc`/`tc`/`jp`/`kr`）快取至 `~/.cache/raster-to-print/fonts/`。
 
-4. **圖示描圖框切太寬，不小心把旁邊的字一起描進去導致重影**
-   - *挑戰*：若局部圖示描圖時裁切範圍稍微碰到鄰近文字，該字會同時存在「描圖層」與「文字外框層」，印出來呈現異常加粗或重影。
-   - *解法*：`finalize_svg.py` 在轉外框前自動執行「描圖群組 vs. 文字外框」座標重疊檢查，直接回報重疊像素數方便自動縮框重描，並把高解析 2D 切片視覺與 QR 驗證設為輸出 PDF 前的強制關卡。
+4. **圖示描圖框切太寬導致重影，以及單靠肉眼難以及時抓出排版偏移**
+   - *挑戰*：若局部圖示描圖時裁切範圍碰到鄰近文字，該字會同時存在描圖層與文字外框層而印出重影；而全頁漏圖或局部偏移在縮圖預覽下也不易察覺。
+   - *解法*：`finalize_svg.py` 在轉外框前自動執行「描圖群組（含縮放矩陣）vs. 文字外框」座標重疊檢查，直接回報重疊像素數方便縮框重描；並可搭配 `--source-image` 執行**雙層視覺差異比對**（Tier 1 嚴格驗證每個描圖 Logo/QR 區塊的 `IoU`/`AreaRatio`/`MAE`、Tier 2 柔化網格比對全頁結構排版，異常時產出三欄式紅色差異熱圖 `<stem>_diff.png`），連同高解析 2D 切片與 QR 驗證一併作為匯出 PDF 前的強制關卡。
 
 5. **SVG 沒有 CMYK、黑字變四色黑毛邊、Linux Ghostscript 權限與跨區印刷規範**
    - *挑戰*：瀏覽器直出 PDF 仍是 RGB；一般 ICC 轉檔會把純黑轉成四色疊印毛邊；新版 Ghostscript 10.08+ 的 `-dSAFER` 會封鎖 ICC 讀取或遺漏 `/OutputIntents`；單靠時區判斷地區也會讓出差設計師選錯標準。
@@ -175,12 +175,12 @@ raster-to-print/
 │       ├── SKILL.md             # Agent Skill 規範檔
 │       └── scripts/
 │           ├── inspect_image.py         # 原圖解析度檢查、QR 解碼與自適應 2D 切片
-│           ├── trace_region.py          # VTracer Logo 描圖與銳利 QR 方塊擷取
+│           ├── trace_region.py          # 自動超取樣 VTracer Logo 描圖、保真度把關與銳利 QR 擷取
 │           ├── outline_svg_text.py      # 跨平台文字轉外框引擎 (FontTools + HarfBuzz)
-│           ├── finalize_svg.py          # 一站式碰撞檢查、轉外框、出血與 2D 切片把關
+│           ├── finalize_svg.py          # 一站式碰撞檢查、轉外框、出血、雙層視覺比對與 QR 把關
 │           └── export_cmyk_pdf.py       # Ghostscript CMYK PDF/X-1a 轉檔與 Preflight 檢查
 ├── tests/
-│   └── test_raster_to_print.py  # 切片、多語系 CJK 字體與 CMYK PDF 離線單元測試
+│   └── test_raster_to_print.py  # 切片、Logo 保真度、多語系 CJK 字體與 CMYK PDF 離線單元測試
 ├── LICENSE
 └── README*.md
 ```
