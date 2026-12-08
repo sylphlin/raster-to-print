@@ -1,5 +1,7 @@
 """Offline unit tests for raster-to-print scripts."""
 
+import contextlib
+import io
 import os
 import sys
 import tempfile
@@ -7,6 +9,7 @@ import unittest
 from unittest import mock
 
 import pikepdf
+import resvg_py
 from PIL import Image, ImageDraw
 
 SCRIPTS_DIR = os.path.abspath(
@@ -19,6 +22,7 @@ import export_cmyk_pdf  # noqa: E402
 import finalize_svg  # noqa: E402
 import inspect_image  # noqa: E402
 import outline_svg_text  # noqa: E402
+import trace_region  # noqa: E402
 
 
 class TestAdaptiveTiling(unittest.TestCase):
@@ -28,6 +32,11 @@ class TestAdaptiveTiling(unittest.TestCase):
         # 5417x13543 poster and its bleed-expanded 5665x13791 canvas both keep cols=1
         self.assertEqual(inspect_image.compute_tile_grid(5417, 13543), (1, 3))
         self.assertEqual(inspect_image.compute_tile_grid(5665, 13791), (1, 3))
+
+    def test_small_wide_badge_stays_single_tile(self) -> None:
+        # A 1295x292 badge fits inside the single-tile budget and must never be sliced into 3x1
+        self.assertEqual(inspect_image.compute_tile_grid(1295, 292), (1, 1))
+        self.assertEqual(inspect_image.compute_tile_grid(1800, 200), (1, 1))
 
     def test_wide_banner_keeps_single_row(self) -> None:
         cols, rows = inspect_image.compute_tile_grid(12000, 3000)
@@ -61,7 +70,7 @@ class TestAdaptiveTiling(unittest.TestCase):
             for path in tiles:
                 self.assertNotIn("_c2.png", os.path.basename(path))
 
-    def test_add_bleed_and_marks_returns_pre_bleed_trim_size(self) -> None:
+    def test_add_bleed_and_marks_returns_pre_bleed_trim_viewbox(self) -> None:
         sample_svg = (
             '<svg xmlns="http://www.w3.org/2000/svg" width="458.64mm" height="1146.64mm" '
             'viewBox="0 0 5417 13543"><rect x="0" y="0" width="5417" height="13543" fill="#ffffff"/></svg>'
@@ -71,9 +80,171 @@ class TestAdaptiveTiling(unittest.TestCase):
             out_svg = os.path.join(tmp, "out.svg")
             with open(in_svg, "w", encoding="utf-8") as f:
                 f.write(sample_svg)
-            trim_vw, trim_vh = finalize_svg.add_bleed_and_marks(in_svg, out_svg, 3.0, True, 300.0)
+            vx, vy, trim_vw, trim_vh = finalize_svg.add_bleed_and_marks(in_svg, out_svg, 3.0, True, 300.0)
+            self.assertAlmostEqual(vx, 0.0)
+            self.assertAlmostEqual(vy, 0.0)
             self.assertAlmostEqual(trim_vw, 5417.0)
             self.assertAlmostEqual(trim_vh, 13543.0)
+
+
+class TestLogoFidelityAndSupersampling(unittest.TestCase):
+    """Verify adaptive 50% contrast thresholding, auto-supersampling, and visual diff gates."""
+
+    def _render_svg_to_image(self, svg: str, w: int, h: int) -> Image.Image:
+        png_bytes = resvg_py.svg_to_bytes(svg_string=svg, width=w, height=h)
+        return Image.open(io.BytesIO(bytes(png_bytes))).convert("RGBA")
+
+    def test_thin_antialiased_gray_wordmark_preserves_stroke_width(self) -> None:
+        # Render a crisp anti-aliased #5f6368 thin-stroke geometric wordmark (55px tall, 5px strokes) on white
+        w, h = 360, 100
+        svg = (
+            f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}">'
+            f'<rect x="0" y="0" width="{w}" height="{h}" fill="#ffffff"/>'
+            '<g fill="none" stroke="#5f6368" stroke-width="5" stroke-linecap="round" stroke-linejoin="round">'
+            '<circle cx="60" cy="50" r="24"/>'
+            '<path d="M110,74 L110,26 L138,74 L138,26"/>'
+            '<path d="M168,26 L168,74 M168,50 L196,50 M168,26 L198,26 M168,74 L198,74"/>'
+            '<circle cx="242" cy="50" r="24"/>'
+            '<path d="M292,26 L292,74 L322,74"/>'
+            "</g></svg>"
+        )
+        crop = self._render_svg_to_image(svg, w, h)
+
+        # Ensure opaque-white RGBA PNG does not invert the background into foreground
+        fg_mask, _bg_rgb, _thr, is_trans = trace_region.extract_bg_and_mask(crop)
+        self.assertFalse(is_trans)
+        self.assertLess(float(fg_mask.mean()), 0.25)
+
+        stderr_buf = io.StringIO()
+        with contextlib.redirect_stderr(stderr_buf):
+            traced_g = trace_region.trace_vtracer(crop, offset_x=20, offset_y=10, max_colors=4)
+
+        self.assertTrue(traced_g.startswith('<g transform="translate(20,10) scale(0.2500)">'))
+        self.assertIn("[Logo Fidelity PASS]", stderr_buf.getvalue())
+
+        _mask, bg_rgb, thr, is_trans = trace_region.extract_bg_and_mask(crop)
+        metrics = trace_region.verify_trace_fidelity(crop, traced_g, 20, 10, bg_rgb, thr, is_trans)
+        self.assertIsNotNone(metrics)
+        assert metrics is not None
+        self.assertGreaterEqual(float(metrics["iou"]), 0.90)
+        self.assertGreaterEqual(float(metrics["area_ratio"]), 0.92)
+        self.assertLessEqual(float(metrics["area_ratio"]), 1.08)
+
+    def test_transparent_rgba_logo_and_pastel_preservation(self) -> None:
+        # Transparent background logo uses alpha mask cleanly
+        w, h = 200, 120
+        trans_svg = (
+            f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}">'
+            '<circle cx="70" cy="60" r="32" fill="#4285f4"/>'
+            '<rect x="115" y="28" width="54" height="64" rx="10" fill="#34a853"/>'
+            "</svg>"
+        )
+        trans_crop = self._render_svg_to_image(trans_svg, w, h)
+        fg_mask, _bg, _thr, is_trans = trace_region.extract_bg_and_mask(trans_crop)
+        self.assertTrue(is_trans)
+        self.assertGreater(float(fg_mask.mean()), 0.10)
+
+        # Opaque white logo with both dark navy and light pastel cyan preserves both shapes
+        pastel_svg = (
+            f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}">'
+            f'<rect x="0" y="0" width="{w}" height="{h}" fill="#ffffff"/>'
+            '<rect x="20" y="25" width="60" height="70" fill="#1a237e"/>'
+            '<rect x="110" y="25" width="60" height="70" fill="#aecbfa"/>'
+            "</svg>"
+        )
+        pastel_crop = self._render_svg_to_image(pastel_svg, w, h)
+        p_mask, _p_bg, _p_thr, p_trans = trace_region.extract_bg_and_mask(pastel_crop)
+        self.assertFalse(p_trans)
+        # Center pixel of the light pastel cyan box (x=140, y=60) must remain foreground
+        self.assertTrue(bool(p_mask[60, 140]))
+
+    def test_corrupted_svg_triggers_fidelity_fail_and_visual_diff_warning(self) -> None:
+        w, h = 240, 120
+        orig_svg = (
+            f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}">'
+            f'<rect x="0" y="0" width="{w}" height="{h}" fill="#ffffff"/>'
+            '<rect x="30" y="45" width="180" height="30" fill="#333333"/>'
+            "</svg>"
+        )
+        orig_img = self._render_svg_to_image(orig_svg, w, h)
+        _mask, bg_rgb, thr, is_trans = trace_region.extract_bg_and_mask(orig_img)
+
+        # Deliberately corrupted trace: huge gray box covering almost the whole canvas
+        bad_g = '<g transform="translate(0,0)"><path d="M5,5 L235,5 L235,115 L5,115 Z" fill="#555555"/></g>'
+        metrics = trace_region.verify_trace_fidelity(orig_img, bad_g, 0, 0, bg_rgb, thr, is_trans)
+        self.assertIsNotNone(metrics)
+        assert metrics is not None
+        self.assertFalse(bool(metrics["passed"]))
+        self.assertGreater(float(metrics["area_ratio"]), 2.0)
+
+        # Also verify finalize_svg.verify_visual_diff catches the regression and writes diff PNG
+        with tempfile.TemporaryDirectory() as tmp:
+            src_path = os.path.join(tmp, "src.png")
+            diff_path = os.path.join(tmp, "out_diff.png")
+            orig_img.convert("RGB").save(src_path)
+
+            bad_preview = self._render_svg_to_image(
+                f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}">'
+                f'<rect x="0" y="0" width="{w}" height="{h}" fill="#ffffff"/>{bad_g}</svg>',
+                w,
+                h,
+            )
+            traced_boxes = finalize_svg.extract_traced_group_boxes(bad_g)
+            res = finalize_svg.verify_visual_diff(
+                source_image_path=src_path,
+                preview_img=bad_preview,
+                bleed_vb=(0.0, 0.0, float(w), float(h)),
+                trim_vb=(0.0, 0.0, float(w), float(h)),
+                traced_boxes=traced_boxes,
+                diff_out=diff_path,
+            )
+            self.assertFalse(bool(res["passed"]))
+            self.assertTrue(os.path.exists(diff_path))
+
+    def test_scale_aware_traced_text_overlap_and_pure_stdout_contract(self) -> None:
+        # Supersampled <g transform="translate(100,100) scale(0.2500)"> with path 0..400 maps to 100..200
+        svg_with_overlap = (
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 500 500">'
+            '<g transform="translate(100,100) scale(0.2500)"><path d="M0,0 L400,0 L400,400 L0,400 Z" fill="#000"/></g>'
+            '<text x="150" y="160" font-size="40">Hello</text>'
+            "</svg>"
+        )
+        warnings = finalize_svg.check_traced_text_overlaps(svg_with_overlap)
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("scale(0.2500)", warnings[0])
+
+        # Verify trace_region CLI prints pure <g> XML to stdout and diagnostics to stderr
+        with tempfile.TemporaryDirectory() as tmp:
+            img_path = os.path.join(tmp, "badge.png")
+            img = Image.new("RGB", (160, 80), "white")
+            draw = ImageDraw.Draw(img)
+            draw.rectangle((20, 20, 140, 60), fill="#1a73e8")
+            img.save(img_path)
+
+            stdout_buf = io.StringIO()
+            stderr_buf = io.StringIO()
+            argv = [
+                "trace_region.py",
+                "--image",
+                img_path,
+                "--x",
+                "0",
+                "--y",
+                "0",
+                "--w",
+                "160",
+                "--h",
+                "80",
+                "--mode",
+                "vtracer",
+            ]
+            with mock.patch.object(sys, "argv", argv), contextlib.redirect_stdout(stdout_buf), contextlib.redirect_stderr(stderr_buf):
+                trace_region.main()
+            out_xml = stdout_buf.getvalue().strip()
+            self.assertTrue(out_xml.startswith("<g "))
+            self.assertTrue(out_xml.endswith("</g>"))
+            self.assertNotIn("[Logo Fidelity", out_xml)
+            self.assertIn("[Logo Fidelity", stderr_buf.getvalue())
 
 
 class TestMultiScriptCJKFontResolution(unittest.TestCase):

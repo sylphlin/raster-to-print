@@ -34,11 +34,12 @@ uv run --with pillow --with numpy --with opencv-python-headless \
 
 - **Strict Rule**: NEVER recreate any company logo, partner wordmark, or brand badge using `<text>` or system fonts. Embed client-supplied vector files when available, or trace directly from the high-resolution source using `scripts/trace_region.py`.
 - Leave 40–60 px margin around bounding boxes so ascenders (`b`, `d`, `h`, `l`) and descenders (`g`, `p`, `q`, `y`) are never clipped.
-- Use `--mode vtracer --colors 8` for single-color or multi-color logos (stacked splines eliminate seams between adjacent colors).
+- Use `--mode vtracer --colors 8` for single-color or multi-color logos (automatic 50% contrast thresholding, 2×/4× sub-pixel supersampling, stacked splines, and `resvg-py` mathematical fidelity verification).
 - Use `--mode dark` (straight polygons, no `--smooth`) for QR code modules so corners stay 90° crisp.
+- Check `[Logo Fidelity PASS|FAIL]` on `stderr` (stdout remains pure `<g>` SVG markup). Resolve any `[Logo Fidelity FAIL]` before proceeding (inspect the saved 3-panel diff image when needed).
 
 ```bash
-uv run --with pillow --with numpy --with scikit-image --with vtracer \
+uv run --with pillow --with numpy --with scikit-image --with vtracer --with resvg-py \
   python3 ~/.gemini/config/plugins/raster-to-print/skills/raster-to-print/scripts/trace_region.py \
   --image /path/to/original.png --x 1500 --y 280 --w 1300 --h 240 --mode vtracer --colors 8
 ```
@@ -51,15 +52,15 @@ uv run --with pillow --with numpy --with scikit-image --with vtracer \
 
 ### Step 4: Finalize SVG & Visual / QR Gate (`finalize_svg.py`)
 
-Run `scripts/finalize_svg.py` to check traced-group vs. text bounding-box overlaps, outline all text (`0` `<text>` remaining), extend full-bleed background (`--bleed-mm 3`), add corner crop marks (`--crop-marks` default), render a browser-free `resvg-py` preview PNG plus adaptive 2D whitespace-aligned tiles (`<stem>_preview_tile_r*_c*.png`), and verify QR code decoding in a single pass:
+Run `scripts/finalize_svg.py` with `--source-image` to check traced-group vs. text bounding-box overlaps, outline all text (`0` `<text>` remaining), extend full-bleed background (`--bleed-mm 3`), add corner crop marks (`--crop-marks` default), render a browser-free `resvg-py` preview PNG plus adaptive 2D whitespace-aligned tiles (`<stem>_preview_tile_r*_c*.png`), run two-tier visual diff verification against the source image, and verify QR code decoding in a single pass:
 
 ```bash
 uv run --with fonttools --with uharfbuzz --with resvg-py --with pillow --with numpy --with opencv-python-headless \
   python3 ~/.gemini/config/plugins/raster-to-print/skills/raster-to-print/scripts/finalize_svg.py \
-  /path/to/poster_raw.svg --bleed-mm 3 --crop-marks
+  /path/to/poster_raw.svg --source-image /path/to/original.png --bleed-mm 3 --crop-marks
 ```
 
-- **Act on `[Overlap WARNING]`**: If `finalize_svg.py` reports that a traced group overlaps an adjacent `<text>` element by `N px`, shrink `trace_region.py --w` or `--h` accordingly and re-trace before continuing.
+- **Act on `[Overlap WARNING]` and `[Visual Diff WARNING]`**: If `finalize_svg.py` reports a traced-vs-text overlap or a `[Visual Diff WARNING]` (check the generated `<stem>_diff.png` red diff heatmap), fix the crop/transform or layout in Steps 2–3 and re-run before exporting PDF.
 - **Inspect High-Res 2D Preview Tiles**: Whenever `<stem>_preview_tile_r*_c*.png` files are generated (tall posters, wide banners, or large square boards), ALWAYS inspect the tiles (not just the compressed full overview) to confirm zero ghosted/double-drawn glyphs, zero text overlap, accurate logos, and valid `[QR Verify PASS]`. Fix any issues in Steps 2–3 before exporting PDF.
 
 ### Step 5: Export CMYK PDF/X-1a & Preflight (`export_cmyk_pdf.py`)

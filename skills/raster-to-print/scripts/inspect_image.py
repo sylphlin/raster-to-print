@@ -18,7 +18,7 @@ GUTTER_ENERGY_THRESHOLD = 3.5  # Mean |dRGB| edge energy ceiling for a valid whi
 
 def compute_tile_grid(w: float, h: float) -> tuple[int, int]:
     """Compute (cols, rows) from model vision tile budget with short-axis protection for tall/wide layouts."""
-    if w <= 1800 and h <= 1800 and max(w, h) / max(1.0, min(w, h)) <= MAX_TILE_ASPECT:
+    if w <= 1800 and h <= 1800:
         return 1, 1
 
     aspect = h / max(1.0, w)

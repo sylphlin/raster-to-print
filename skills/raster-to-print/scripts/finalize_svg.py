@@ -6,7 +6,7 @@ import os
 import re
 import sys
 import resvg_py
-from PIL import Image
+from PIL import Image, ImageFilter
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if SCRIPT_DIR not in sys.path:
@@ -14,9 +14,14 @@ if SCRIPT_DIR not in sys.path:
 
 import inspect_image  # noqa: E402
 import outline_svg_text  # noqa: E402
+import trace_region  # noqa: E402
 
 MM_PER_INCH = 25.4
 _PATH_TOKEN_RE = re.compile(r"[MmLlHhVvCcQqZz]|[-+]?(?:\d*\.\d+|\d+)(?:[eE][-+]?\d+)?")
+_TRACED_G_RE = re.compile(
+    r'<g\s+transform="translate\(([-+]?\d*\.?\d+),\s*([-+]?\d*\.?\d+)\)'
+    r'(?:\s+scale\(([-+]?\d*\.?\d+)\))?">([\s\S]*?)</g>'
+)
 
 
 def _svg_path_bbox(d_str: str) -> tuple[float, float, float, float] | None:
@@ -94,24 +99,38 @@ def _svg_path_bbox(d_str: str) -> tuple[float, float, float, float] | None:
     return (min(xs), min(ys), max(xs), max(ys)) if xs and ys else None
 
 
-def check_traced_text_overlaps(svg: str) -> list[str]:
-    """Detect if any vtracer <g transform='translate(tx,ty)'> group overlaps a <text> element."""
+def extract_traced_group_boxes(svg: str) -> list[tuple[str, float, float, float, float]]:
+    """Return bounding boxes for every traced <g transform='translate(tx,ty) [scale(s)]'> group."""
     traced_boxes: list[tuple[str, float, float, float, float]] = []
-    for gm in re.finditer(r'<g\s+transform="translate\(([-+]?\d*\.?\d+),\s*([-+]?\d*\.?\d+)\)">([\s\S]*?)</g>', svg):
-        tx, ty, inner = float(gm.group(1)), float(gm.group(2)), gm.group(3)
+    for gm in _TRACED_G_RE.finditer(svg):
+        tx, ty = float(gm.group(1)), float(gm.group(2))
+        scale = float(gm.group(3)) if gm.group(3) else 1.0
+        inner = gm.group(4)
         bxs: list[tuple[float, float, float, float]] = []
         for pm in re.finditer(r'\bd="([^"]+)"', inner):
             bb = _svg_path_bbox(pm.group(1))
             if bb:
-                bxs.append((tx + bb[0], ty + bb[1], tx + bb[2], ty + bb[3]))
+                bxs.append((
+                    tx + bb[0] * scale,
+                    ty + bb[1] * scale,
+                    tx + bb[2] * scale,
+                    ty + bb[3] * scale,
+                ))
         if bxs:
+            scale_lbl = f" scale({scale:.4f})" if scale != 1.0 else ""
             traced_boxes.append((
-                f"translate({tx:.0f},{ty:.0f})",
+                f"translate({tx:.0f},{ty:.0f}){scale_lbl}",
                 min(b[0] for b in bxs),
                 min(b[1] for b in bxs),
                 max(b[2] for b in bxs),
                 max(b[3] for b in bxs),
             ))
+    return traced_boxes
+
+
+def check_traced_text_overlaps(svg: str) -> list[str]:
+    """Detect if any vtracer <g transform='translate(tx,ty) [scale(s)]'> group overlaps a <text> element."""
+    traced_boxes = extract_traced_group_boxes(svg)
 
     warnings: list[str] = []
     if not traced_boxes:
@@ -189,8 +208,8 @@ def build_crop_marks(trim_w: float, trim_h: float, bleed_px: float, px_per_mm: f
 
 def add_bleed_and_marks(
     input_svg: str, output_svg: str, bleed_mm: float, crop_marks: bool, dpi: float
-) -> tuple[float, float]:
-    """Expand canvas for bleed, extend full-canvas background rects, and return pre-bleed trim (vw, vh)."""
+) -> tuple[float, float, float, float]:
+    """Expand canvas for bleed, extend full-canvas background rects, and return pre-bleed trim (vx, vy, vw, vh)."""
     with open(input_svg, encoding="utf-8") as f:
         svg = f.read()
 
@@ -247,25 +266,157 @@ def add_bleed_and_marks(
     with open(output_svg, "w", encoding="utf-8") as f:
         f.write(svg)
     print(f"[Bleed] {output_svg} | Trim: {trim_w_mm:.2f}x{trim_h_mm:.2f}mm | Bleed: {bleed_mm:.1f}mm")
-    return vw, vh
+    return vx, vy, vw, vh
+
+
+def verify_visual_diff(
+    source_image_path: str,
+    preview_img: Image.Image,
+    bleed_vb: tuple[float, float, float, float],
+    trim_vb: tuple[float, float, float, float],
+    traced_boxes: list[tuple[str, float, float, float, float]],
+    diff_out: str,
+    always_save_diff: bool = False,
+) -> dict[str, object]:
+    """Run two-tier visual verification against the source image.
+
+    Tier 1: Strict pixel fidelity (IoU, AreaRatio, Color MAE) on every traced <g> region.
+    Tier 2: Blurred coarse grid structural MAE across the full poster to absorb minor font kerning shifts.
+    """
+    import numpy as np
+
+    Image.MAX_IMAGE_PIXELS = None
+    src_rgba = Image.open(source_image_path).convert("RGBA")
+    bg_white = Image.new("RGBA", src_rgba.size, (255, 255, 255, 255))
+    src_rgb = Image.alpha_composite(bg_white, src_rgba).convert("RGB")
+
+    bx, by, bw, bh = bleed_vb
+    tx, ty, tw, th = trim_vb
+    pw, ph = preview_img.size
+    px0 = max(0, min(pw - 1, int(round((tx - bx) / bw * pw))))
+    py0 = max(0, min(ph - 1, int(round((ty - by) / bh * ph))))
+    px1 = max(px0 + 1, min(pw, int(round((tx + tw - bx) / bw * pw))))
+    py1 = max(py0 + 1, min(ph, int(round((ty + th - by) / bh * ph))))
+    preview_trim = preview_img.convert("RGB").crop((px0, py0, px1, py1))
+
+    max_ref = min(1200, max(src_rgb.width, src_rgb.height))
+    scale_ref = max_ref / max(1, max(src_rgb.width, src_rgb.height))
+    ref_w = max(16, int(round(src_rgb.width * scale_ref)))
+    ref_h = max(16, int(round(src_rgb.height * scale_ref)))
+
+    src_ref = src_rgb.resize((ref_w, ref_h), Image.Resampling.LANCZOS)
+    pre_ref = preview_trim.resize((ref_w, ref_h), Image.Resampling.LANCZOS)
+    src_arr = np.array(src_ref, dtype=np.float32)
+    pre_arr = np.array(pre_ref, dtype=np.float32)
+
+    issues: list[str] = []
+
+    # Tier 1: Strict fidelity check on every traced <g> logo/badge/QR region
+    for label, gx0, gy0, gx1, gy1 in traced_boxes:
+        rx0 = max(0, int(round((gx0 - tx) / tw * ref_w)) - 4)
+        ry0 = max(0, int(round((gy0 - ty) / th * ref_h)) - 4)
+        rx1 = min(ref_w, int(round((gx1 - tx) / tw * ref_w)) + 4)
+        ry1 = min(ref_h, int(round((gy1 - ty) / th * ref_h)) + 4)
+        if rx1 - rx0 < 8 or ry1 - ry0 < 8:
+            continue
+
+        sg = src_arr[ry0:ry1, rx0:rx1]
+        pg = pre_arr[ry0:ry1, rx0:rx1]
+        border = np.concatenate([sg[0, :], sg[-1, :], sg[:, 0], sg[:, -1]], axis=0)
+        bg = np.median(border, axis=0)
+        s_dist = np.linalg.norm(sg - bg, axis=2)
+        p_dist = np.linalg.norm(pg - bg, axis=2)
+        fg_cands = s_dist[s_dist > 24.0]
+        fg_ref = float(np.percentile(fg_cands, 90)) if fg_cands.size > 0 else 128.0
+        thr = float(np.clip(fg_ref * 0.48, 32.0, 160.0))
+
+        s_fg = s_dist > thr
+        p_fg = p_dist > thr
+        inter_m = np.logical_and(s_fg, p_fg)
+        union = int(np.logical_or(s_fg, p_fg).sum())
+        iou = int(inter_m.sum()) / union if union > 0 else 1.0
+        s_area = int(s_fg.sum())
+        p_area = int(p_fg.sum())
+        area_ratio = p_area / s_area if s_area > 0 else (1.0 if p_area == 0 else 9.99)
+        mae = float(np.abs(pg[inter_m] - sg[inter_m]).mean()) if inter_m.any() else float(np.abs(pg - sg).mean())
+
+        if iou < 0.85 or area_ratio < 0.85 or area_ratio > 1.15 or mae > 20.0:
+            issues.append(
+                f"Traced group {label} (x={gx0:.0f}..{gx1:.0f}, y={gy0:.0f}..{gy1:.0f}): "
+                f"IoU={iou:.2f}, AreaRatio={area_ratio:.2f}, MAE={mae:.1f}"
+            )
+
+    # Tier 2: Blurred coarse grid structural comparison across the whole trim canvas
+    src_blur = np.array(src_ref.filter(ImageFilter.GaussianBlur(radius=2.5)), dtype=np.float32)
+    pre_blur = np.array(pre_ref.filter(ImageFilter.GaussianBlur(radius=2.5)), dtype=np.float32)
+    diff_blur = np.abs(pre_blur - src_blur).mean(axis=2)
+    global_mae = float(diff_blur.mean())
+
+    gx_cells = 4 if ref_w >= 400 else 2
+    gy_cells = 4 if ref_h >= 400 else 2
+    worst_mae = 0.0
+    worst_cell = (1, 1)
+    for r in range(gy_cells):
+        cy0 = int(r * ref_h / gy_cells)
+        cy1 = int((r + 1) * ref_h / gy_cells)
+        for c in range(gx_cells):
+            cx0 = int(c * ref_w / gx_cells)
+            cx1 = int((c + 1) * ref_w / gx_cells)
+            cell_mae = float(diff_blur[cy0:cy1, cx0:cx1].mean())
+            if cell_mae > worst_mae:
+                worst_mae = cell_mae
+                worst_cell = (r + 1, c + 1)
+
+    if global_mae > 14.0 or worst_mae > 22.0:
+        issues.append(
+            f"Coarse layout diff: GlobalMAE={global_mae:.1f}, "
+            f"WorstTile=r{worst_cell[0]}_c{worst_cell[1]} ({gx_cells}x{gy_cells}) MAE={worst_mae:.1f}"
+        )
+
+    passed = len(issues) == 0
+    if not passed or always_save_diff:
+        trace_region.save_three_panel_diff(src_arr, pre_arr, diff_out)
+
+    if passed:
+        print(
+            f"[Visual Diff PASS] GlobalMAE={global_mae:.1f} | WorstTileMAE={worst_mae:.1f} | "
+            f"TracedGroups={len(traced_boxes)} verified"
+        )
+    else:
+        print(f"[Visual Diff WARNING] Saved diff heatmap to {diff_out}")
+        for item in issues:
+            print(f"  - {item}")
+
+    return {
+        "passed": passed,
+        "global_mae": global_mae,
+        "worst_tile_mae": worst_mae,
+        "issues": issues,
+        "diff_path": diff_out if (not passed or always_save_diff) else None,
+    }
 
 
 def render_preview(
     svg_path: str,
     stem: str,
     max_tile_px: int,
-    trim_size: tuple[float, float] | None = None,
+    trim_vb: tuple[float, float, float, float] | None = None,
+    source_image: str | None = None,
+    traced_boxes: list[tuple[str, float, float, float, float]] | None = None,
+    diff_out: str | None = None,
 ) -> None:
-    """Render SVG via resvg-py scaled for full tile clarity, slice adaptive 2D tiles, and verify QR."""
+    """Render SVG via resvg-py scaled for full tile clarity, slice adaptive 2D tiles, verify QR and visual diff."""
     with open(svg_path, encoding="utf-8") as f:
         svg_str = f.read()
 
     vb_m = re.search(r'viewBox="([^"]+)"', svg_str)
+    bleed_vb: tuple[float, float, float, float] | None = None
     if vb_m:
         parts = [float(v) for v in vb_m.group(1).split()]
+        bleed_vb = (parts[0], parts[1], parts[2], parts[3])
         vw, vh = parts[2], parts[3]
         # Compute tile grid from pre-bleed trim size so bleed/crop margins never trigger an extra column/row split
-        grid_w, grid_h = trim_size if trim_size else (vw, vh)
+        grid_w, grid_h = (trim_vb[2], trim_vb[3]) if trim_vb else (vw, vh)
         cols, rows = inspect_image.compute_tile_grid(grid_w, grid_h)
         # Scale render canvas so every tile has ~max_tile_px on its long edge (capped at 6144 px)
         target_w = min(6144, max(max_tile_px, cols * max_tile_px))
@@ -306,6 +457,17 @@ def render_preview(
     else:
         print("[QR Verify] No QR codes detected in preview.")
 
+    if source_image and bleed_vb and trim_vb:
+        verify_visual_diff(
+            source_image_path=source_image,
+            preview_img=img,
+            bleed_vb=bleed_vb,
+            trim_vb=trim_vb,
+            traced_boxes=traced_boxes or [],
+            diff_out=diff_out or f"{stem}_diff.png",
+            always_save_diff=diff_out is not None,
+        )
+
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Check overlaps, outline text, add bleed/marks, and render previews.")
@@ -316,6 +478,8 @@ def main() -> None:
     parser.add_argument("--no-crop-marks", dest="crop_marks", action="store_false")
     parser.add_argument("--dpi", type=float, default=300.0, help="Reference DPI if SVG lacks mm units")
     parser.add_argument("--tile-px", type=int, default=1536, help="Target long-edge px per preview tile (default: 1536)")
+    parser.add_argument("--source-image", default=None, help="Optional original raster image path for visual diff gate")
+    parser.add_argument("--diff-out", default=None, help="Optional explicit path for 3-panel visual diff PNG")
     parser.add_argument("--cjk-font", default=None, help="Optional explicit CJK font path")
     parser.add_argument("--latin-font", default=None, help="Optional explicit Latin font path")
     args = parser.parse_args()
@@ -327,6 +491,7 @@ def main() -> None:
     # 1. Check traced-group vs <text> overlaps before outlining
     with open(args.input_svg, encoding="utf-8") as f:
         raw_svg = f.read()
+    traced_boxes = extract_traced_group_boxes(raw_svg)
     for warn in check_traced_text_overlaps(raw_svg):
         print(warn)
 
@@ -342,11 +507,19 @@ def main() -> None:
         raise SystemExit(f"[Outline FAIL] {remaining} <text> element(s) remain in {outlined_svg}")
     print(f"[Outline PASS] 0 <text> elements remain in {outlined_svg}")
 
-    # 3. Add bleed & corner crop marks (returns pre-bleed trim dimensions)
-    trim_vw, trim_vh = add_bleed_and_marks(outlined_svg, bleed_svg, args.bleed_mm, args.crop_marks, args.dpi)
+    # 3. Add bleed & corner crop marks (returns pre-bleed trim viewBox)
+    trim_vb = add_bleed_and_marks(outlined_svg, bleed_svg, args.bleed_mm, args.crop_marks, args.dpi)
 
-    # 4. Render full preview + adaptive 2D whitespace-aligned tiles (using trim size for grid) and verify QR
-    render_preview(bleed_svg, stem, args.tile_px, trim_size=(trim_vw, trim_vh))
+    # 4. Render full preview + adaptive 2D tiles, verify QR, and run optional visual diff gate
+    render_preview(
+        bleed_svg,
+        stem,
+        args.tile_px,
+        trim_vb=trim_vb,
+        source_image=args.source_image,
+        traced_boxes=traced_boxes,
+        diff_out=args.diff_out,
+    )
 
 
 if __name__ == "__main__":

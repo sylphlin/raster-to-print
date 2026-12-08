@@ -1,10 +1,19 @@
-"""Trace a logo or QR region from a raster image into pure vector SVG <path> elements."""
+"""Trace a logo or QR region from a raster image into pure vector SVG <path> elements.
+
+Features:
+- RGBA-aware adaptive 50% contrast threshold with low-gradient pastel fill protection.
+- Automatic sub-pixel supersampling (2x/4x) for small logos and thin wordmarks.
+- Deterministic resvg-py fidelity verification (IoU, AreaRatio, intersection Color MAE)
+  with single-pass auto-calibration and optional 3-panel diff heatmap output.
+"""
 
 import argparse
+import io
+import os
 import re
+import sys
 import numpy as np
 from PIL import Image
-from skimage import measure
 
 
 def build_mask(arr: np.ndarray, mode: str) -> np.ndarray:
@@ -28,6 +37,8 @@ def trace_contours_to_svg(
     smooth: bool,
 ) -> str:
     """Trace a binary mask into an SVG <path> string."""
+    from skimage import measure
+
     padded = np.pad(mask.astype(np.float32), 2, mode="constant", constant_values=0)
     contours = measure.find_contours(padded, 0.5)
     paths = []
@@ -53,35 +64,265 @@ def trace_contours_to_svg(
     return f'<path d="{"".join(paths)}" fill="{fill}" fill-rule="evenodd"/>'
 
 
-def trace_vtracer(crop: Image.Image, offset_x: int, offset_y: int, max_colors: int) -> str:
-    """Trace a logo using vtracer stacked spline clustering with transparent background."""
+def choose_supersample_scale(width: int, height: int) -> int:
+    """Select an automatic upscaling factor (1x, 2x, or 4x) capped to keep tracing fast."""
+    short_edge = min(width, height)
+    long_edge = max(width, height)
+    scale = 4 if short_edge < 250 else (2 if short_edge < 500 else 1)
+    while scale > 1 and long_edge * scale > 6000:
+        scale //= 2
+    return max(1, scale)
+
+
+def extract_bg_and_mask(
+    crop_rgba: Image.Image, threshold_scale: float = 1.0
+) -> tuple[np.ndarray, np.ndarray, float, bool]:
+    """Build an adaptive foreground mask that cuts at the 50% anti-aliasing midpoint.
+
+    Returns (fg_mask, bg_rgb, threshold, is_transparent_bg).
+    """
+    arr_rgba = np.array(crop_rgba.convert("RGBA"), dtype=np.float32)
+    rgb = arr_rgba[:, :, :3]
+    alpha = arr_rgba[:, :, 3]
+
+    border_alpha = np.concatenate([alpha[0, :], alpha[-1, :], alpha[:, 0], alpha[:, -1]], axis=0)
+    if float(np.median(border_alpha)) < 128.0:
+        thr = float(np.clip(128.0 * threshold_scale, 32.0, 224.0))
+        fg_mask = alpha >= thr
+        fg_pixels = rgb[fg_mask]
+        # Choose a contrasting backdrop for fidelity rendering (dark backdrop for white logos)
+        mean_lum = float(fg_pixels.mean()) if fg_pixels.size > 0 else 0.0
+        bg_rgb = np.array([32.0, 32.0, 32.0] if mean_lum > 200.0 else [255.0, 255.0, 255.0], dtype=np.float32)
+        return fg_mask, bg_rgb, thr, True
+
+    border_rgb = np.concatenate([rgb[0, :], rgb[-1, :], rgb[:, 0], rgb[:, -1]], axis=0)
+    bg_rgb = np.median(border_rgb, axis=0)
+    dist = np.linalg.norm(rgb - bg_rgb, axis=2)
+
+    fg_candidates = dist[dist > 24.0]
+    fg_ref = float(np.percentile(fg_candidates, 90)) if fg_candidates.size > 0 else 128.0
+    base_thr = float(np.clip(fg_ref * 0.48, 32.0, 160.0))
+    thr = float(np.clip(base_thr * threshold_scale, 24.0, 220.0))
+
+    # Preserve flat pastel fills while keeping high-gradient anti-aliased fringes cut at 50%
+    gx = np.abs(np.diff(rgb, axis=1, prepend=rgb[:, :1, :])).mean(axis=2)
+    gy = np.abs(np.diff(rgb, axis=0, prepend=rgb[:1, :, :])).mean(axis=2)
+    grad = gx + gy
+    pastel_dist_thr = max(40.0, 40.0 * threshold_scale)
+    fg_mask = (dist > thr) | ((dist > pastel_dist_thr) & (grad < 3.5))
+    return fg_mask, bg_rgb, thr, False
+
+
+def save_three_panel_diff(orig_rgb: np.ndarray, ren_rgb: np.ndarray, out_path: str) -> None:
+    """Save a 3-panel comparison image: Original | Vector Render | Red Diff Heatmap."""
+    os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+    h, w = orig_rgb.shape[:2]
+    diff_mag = np.abs(ren_rgb - orig_rgb).mean(axis=2)
+
+    # Dim original backdrop and highlight pixels where mean |dRGB| > 20 in bright red
+    heat = (orig_rgb * 0.35 + 255.0 * 0.65).astype(np.uint8)
+    heat[diff_mag > 20.0] = np.array([255, 0, 64], dtype=np.uint8)
+
+    divider = np.full((h, 4, 3), 180, dtype=np.uint8)
+    panel = np.concatenate(
+        [
+            np.clip(orig_rgb, 0, 255).astype(np.uint8),
+            divider,
+            np.clip(ren_rgb, 0, 255).astype(np.uint8),
+            divider,
+            heat,
+        ],
+        axis=1,
+    )
+    Image.fromarray(panel, mode="RGB").save(out_path)
+
+
+def verify_trace_fidelity(
+    crop_rgba: Image.Image,
+    svg_markup: str,
+    offset_x: int,
+    offset_y: int,
+    bg_rgb: np.ndarray,
+    threshold: float,
+    is_transparent_bg: bool,
+    diff_out: str | None = None,
+) -> dict[str, float | bool] | None:
+    """Render traced SVG back to pixels via resvg-py and measure fidelity against the source crop."""
+    try:
+        import resvg_py
+    except ImportError:
+        return None
+
+    w, h = crop_rgba.size
+    orig_rgba = np.array(crop_rgba.convert("RGBA"), dtype=np.float32)
+    orig_alpha = orig_rgba[:, :, 3] / 255.0
+    orig_rgb = orig_rgba[:, :, :3] * orig_alpha[:, :, None] + bg_rgb[None, None, :] * (1.0 - orig_alpha[:, :, None])
+
+    if is_transparent_bg:
+        full_svg = (
+            f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" '
+            f'viewBox="{offset_x} {offset_y} {w} {h}">{svg_markup}</svg>'
+        )
+        png_bytes = resvg_py.svg_to_bytes(svg_string=full_svg, width=w, height=h)
+        ren_rgba = np.array(Image.open(io.BytesIO(bytes(png_bytes))).convert("RGBA"), dtype=np.float32)
+        ren_alpha = ren_rgba[:, :, 3] / 255.0
+        ren_rgb = ren_rgba[:, :, :3] * ren_alpha[:, :, None] + bg_rgb[None, None, :] * (1.0 - ren_alpha[:, :, None])
+        orig_fg = orig_rgba[:, :, 3] >= 128.0
+        ren_fg = ren_rgba[:, :, 3] >= 128.0
+    else:
+        bg_hex = f"#{int(round(bg_rgb[0])):02x}{int(round(bg_rgb[1])):02x}{int(round(bg_rgb[2])):02x}"
+        full_svg = (
+            f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" '
+            f'viewBox="{offset_x} {offset_y} {w} {h}">'
+            f'<rect x="{offset_x}" y="{offset_y}" width="{w}" height="{h}" fill="{bg_hex}"/>'
+            f"{svg_markup}</svg>"
+        )
+        png_bytes = resvg_py.svg_to_bytes(svg_string=full_svg, width=w, height=h)
+        ren_rgb = np.array(Image.open(io.BytesIO(bytes(png_bytes))).convert("RGB"), dtype=np.float32)
+        orig_dist = np.linalg.norm(orig_rgb - bg_rgb, axis=2)
+        ren_dist = np.linalg.norm(ren_rgb - bg_rgb, axis=2)
+        orig_fg = orig_dist > threshold
+        ren_fg = ren_dist > threshold
+
+    inter_mask = np.logical_and(orig_fg, ren_fg)
+    union = int(np.logical_or(orig_fg, ren_fg).sum())
+    inter = int(inter_mask.sum())
+    orig_area = int(orig_fg.sum())
+    ren_area = int(ren_fg.sum())
+
+    iou = inter / union if union > 0 else 1.0
+    area_ratio = ren_area / orig_area if orig_area > 0 else (1.0 if ren_area == 0 else 9.99)
+    # Measure color accuracy over overlapping foreground pixels so 1px edge shifts do not mask true color fidelity
+    if inter_mask.any():
+        mae = float(np.abs(ren_rgb[inter_mask] - orig_rgb[inter_mask]).mean())
+    else:
+        mae = float(np.abs(ren_rgb - orig_rgb).mean())
+
+    passed = (iou >= 0.90) and (0.92 <= area_ratio <= 1.08) and (mae <= 18.0)
+
+    if diff_out:
+        save_three_panel_diff(orig_rgb, ren_rgb, diff_out)
+
+    return {
+        "iou": iou,
+        "area_ratio": area_ratio,
+        "mae": mae,
+        "passed": passed,
+    }
+
+
+def _run_vtracer_pass(
+    crop_rgba: Image.Image,
+    offset_x: int,
+    offset_y: int,
+    max_colors: int,
+    scale: int,
+    threshold_scale: float,
+) -> tuple[str, np.ndarray, float, bool]:
+    """Execute one vtracer pass at the chosen supersample scale and threshold multiplier."""
     import vtracer
 
-    arr = np.array(crop.convert("RGB"), dtype=np.float32)
-    border = np.concatenate([arr[0, :], arr[-1, :], arr[:, 0], arr[:, -1]], axis=0)
-    bg_rgb = np.median(border, axis=0)
-    fg_mask = np.linalg.norm(arr - bg_rgb, axis=2) > 32.0
+    work_img = (
+        crop_rgba.resize((crop_rgba.width * scale, crop_rgba.height * scale), Image.Resampling.BICUBIC)
+        if scale > 1
+        else crop_rgba
+    )
+    fg_mask, bg_rgb, thr, is_trans = extract_bg_and_mask(work_img, threshold_scale=threshold_scale)
 
-    rgba = np.zeros((arr.shape[0], arr.shape[1], 4), dtype=np.uint8)
-    rgba[:, :, :3] = arr.astype(np.uint8)
+    rgba = np.zeros((work_img.height, work_img.width, 4), dtype=np.uint8)
+    rgba[:, :, :3] = np.array(work_img.convert("RGB"), dtype=np.uint8)
     rgba[:, :, 3] = np.where(fg_mask, 255, 0).astype(np.uint8)
 
     cfg = vtracer.Config(
         clustering="color-cluster",
         hierarchical="stacked",
         mode="spline",
-        filter_speckle=4,
+        filter_speckle=4 * scale,
         color_precision=6,
         layer_difference=16,
         corner_threshold=60,
         max_colors=max_colors,
     )
-    svg_str = vtracer.convert_pixels(rgba.tobytes(), crop.width, crop.height, cfg)
+    svg_str = vtracer.convert_pixels(rgba.tobytes(), work_img.width, work_img.height, cfg)
     paths = re.findall(r"<path\b[^>]*/>", svg_str)
     if not paths:
-        return ""
+        return "", bg_rgb, thr, is_trans
     inner = "\n    ".join(paths)
-    return f'<g transform="translate({offset_x},{offset_y})">\n    {inner}\n  </g>'
+    if scale > 1:
+        transform = f"translate({offset_x},{offset_y}) scale({1.0 / scale:.4f})"
+    else:
+        transform = f"translate({offset_x},{offset_y})"
+    return f'<g transform="{transform}">\n    {inner}\n  </g>', bg_rgb, thr, is_trans
+
+
+def _fidelity_score(metrics: dict[str, float | bool]) -> float:
+    """Rank fidelity candidates (passing results always beat failing ones)."""
+    bonus = 10.0 if metrics["passed"] else 0.0
+    return bonus + float(metrics["iou"]) - 0.5 * abs(float(metrics["area_ratio"]) - 1.0)
+
+
+def trace_vtracer(
+    crop: Image.Image,
+    offset_x: int,
+    offset_y: int,
+    max_colors: int,
+    diff_out: str | None = None,
+) -> str:
+    """Trace a logo with adaptive contrast thresholding, auto-supersampling, and fidelity verification."""
+    crop_rgba = crop.convert("RGBA")
+    scale = choose_supersample_scale(crop_rgba.width, crop_rgba.height)
+
+    best_svg, best_bg, best_thr, best_trans = _run_vtracer_pass(
+        crop_rgba, offset_x, offset_y, max_colors, scale, threshold_scale=1.0
+    )
+    best_metrics = verify_trace_fidelity(
+        crop_rgba, best_svg, offset_x, offset_y, best_bg, best_thr, best_trans
+    )
+
+    # Single-pass auto-calibration if stroke area is too thick or too thin
+    if best_metrics and not best_metrics["passed"]:
+        retry_scale = None
+        if float(best_metrics["area_ratio"]) > 1.08:
+            retry_scale = 1.20
+        elif float(best_metrics["area_ratio"]) < 0.92:
+            retry_scale = 0.80
+
+        if retry_scale is not None:
+            cand_svg, cand_bg, cand_thr, cand_trans = _run_vtracer_pass(
+                crop_rgba, offset_x, offset_y, max_colors, scale, threshold_scale=retry_scale
+            )
+            cand_metrics = verify_trace_fidelity(
+                crop_rgba, cand_svg, offset_x, offset_y, cand_bg, cand_thr, cand_trans
+            )
+            if cand_metrics and _fidelity_score(cand_metrics) > _fidelity_score(best_metrics):
+                best_svg, best_bg, best_thr, best_trans, best_metrics = (
+                    cand_svg,
+                    cand_bg,
+                    cand_thr,
+                    cand_trans,
+                    cand_metrics,
+                )
+
+    if best_metrics is None:
+        print("[Logo Fidelity SKIP] resvg-py not installed; pass --with resvg-py to verify.", file=sys.stderr)
+        return best_svg
+
+    status = "PASS" if best_metrics["passed"] else "FAIL"
+    print(
+        f"[Logo Fidelity {status}] IoU={best_metrics['iou']:.2f} | "
+        f"AreaRatio={best_metrics['area_ratio']:.2f} | MAE={best_metrics['mae']:.1f} | "
+        f"scale={scale}x | thr={best_thr:.0f}",
+        file=sys.stderr,
+    )
+
+    out_diff = diff_out or (None if best_metrics["passed"] else f"/tmp/trace_diff_{offset_x}_{offset_y}.png")
+    if out_diff:
+        verify_trace_fidelity(
+            crop_rgba, best_svg, offset_x, offset_y, best_bg, best_thr, best_trans, diff_out=out_diff
+        )
+        print(f"[Logo Fidelity Diff] Saved 3-panel comparison to {out_diff}", file=sys.stderr)
+
+    return best_svg
 
 
 def trace_region(
@@ -95,16 +336,29 @@ def trace_region(
     tolerance: float,
     smooth: bool,
     max_colors: int = 8,
+    diff_out: str | None = None,
 ) -> str:
     """Extract vector paths from the cropped image region."""
     Image.MAX_IMAGE_PIXELS = None
-    img = Image.open(image_path).convert("RGB")
+    img = Image.open(image_path).convert("RGBA")
     crop = img.crop((x, y, x + w, y + h))
     if mode == "vtracer":
-        return trace_vtracer(crop, x, y, max_colors)
-    arr = np.array(crop, dtype=np.float32)
+        return trace_vtracer(crop, x, y, max_colors, diff_out=diff_out)
+    arr = np.array(crop.convert("RGB"), dtype=np.float32)
     mask = build_mask(arr, mode)
-    return trace_contours_to_svg(mask, x, y, fill, tolerance, smooth)
+    svg_path = trace_contours_to_svg(mask, x, y, fill, tolerance, smooth)
+    # Run fidelity check for contour modes too when resvg-py is available
+    fg_mask, bg_rgb, thr, is_trans = extract_bg_and_mask(crop)
+    del fg_mask
+    metrics = verify_trace_fidelity(crop, svg_path, x, y, bg_rgb, thr, is_trans, diff_out=diff_out)
+    if metrics is not None:
+        status = "PASS" if metrics["passed"] else "FAIL"
+        print(
+            f"[Logo Fidelity {status}] IoU={metrics['iou']:.2f} | "
+            f"AreaRatio={metrics['area_ratio']:.2f} | MAE={metrics['mae']:.1f} | mode={mode}",
+            file=sys.stderr,
+        )
+    return svg_path
 
 
 def main() -> None:
@@ -123,6 +377,7 @@ def main() -> None:
     parser.add_argument("--colors", type=int, default=8, help="Max quantized colors for vtracer mode")
     parser.add_argument("--tolerance", type=float, default=0.5, help="Polygon simplification tolerance")
     parser.add_argument("--smooth", action="store_true", help="Use quadratic Bezier smoothing")
+    parser.add_argument("--diff-out", default=None, help="Optional path to save 3-panel visual diff PNG")
     args = parser.parse_args()
 
     print(
@@ -137,6 +392,7 @@ def main() -> None:
             args.tolerance,
             args.smooth,
             args.colors,
+            diff_out=args.diff_out,
         )
     )
 
