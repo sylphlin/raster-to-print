@@ -11,15 +11,74 @@
 
 ---
 
-## 概述
+## 為什麼需要這個 Skill？
 
-**Raster to Print (`raster-to-print`)** 是一個專為商業印刷設計的 Antigravity Agent Skill，可將高解析度的點陣海報、DM 與資訊圖表（`PNG` / `JPG`）轉換為**印刷級純向量檔案**。流程整合了 **VTracer** 堆疊樣條曲線描圖（避免 Logo 色塊露白縫）、銳利方格 QR Code 保留、跨平台 **FontTools + HarfBuzz** 文字全轉外框（零 `<text>` 殘留）、可調式**滿版出血與四角裁切線**，以及 **Ghostscript + pikepdf** CMYK PDF/X-1a 轉檔與印前自動體檢。
+### 我們面臨的問題
 
-每次執行可產出「**可進 Illustrator 微調的全外框 SVG**」與「**可直接交給印刷廠的 CMYK PDF/X-1a**」，並在 **Linux** 與 **macOS** 上一致運作。
+現在用 AI 幾秒就能生成精美海報、DM 與資訊圖表，但 AI 產出的永遠只有平面點陣圖（`PNG` / `JPG`），**沒有可編輯的原始向量設計檔（`.ai` / `.psd`）**——這也是啟發這個 Skill 的核心起點（同樣適用於手邊遺失原檔、僅剩成品圖的情況）。當你想把這類點陣圖真正送去商業印刷時，常會踩到一連串地雷：
+
+- **直接自動描圖會毀掉細節**：小字糊成一團、公司 Logo 比例走樣、QR Code 掃不出來。
+- **印刷廠退件或印壞**：檔案到了印刷廠缺字體跑版、沒留滿版出血裁出白邊、黑色小字與 QR Code 被轉成四色黑套印發虛。
+
+### `raster-to-print` 如何解決？
+
+只要在 Antigravity 用 `@檔案` 指定高解析原圖，它會自動產出**兩份印刷級檔案**（同時支援 **Linux** 與 **macOS**）：
+
+1. **可進 Illustrator 微調的純向量 SVG**（`<name>_print_bleed.svg`）：所有文字全轉外框不缺字、公司 Logo 與原版 QR Code 精準還原，並自動補好滿版出血與四角裁切線。
+2. **可直接交給印刷廠的印刷用 CMYK PDF**（`<name>_print_cmyk.pdf`）：自動套用對應地區的商業印刷色彩標準，並完成印前品質檢查。
 
 ---
 
-## 核心架構與處理流程
+## 快速開始
+
+### 1. 安裝 Antigravity Plugin
+
+```bash
+agy plugin install https://github.com/sylphlin/raster-to-print
+```
+
+### 2. 在 Antigravity 中使用
+
+> [!IMPORTANT]
+> **請務必使用 `@檔案`（例如 `@poster_highres.png`）或本機檔案路徑來指定圖片。** 切勿直接把圖片拖曳／貼上至聊天視窗中，因為聊天平台會自動將大圖壓縮成低解析小圖，導致細小文字與 QR Code 模糊無法辨識。
+
+直接輸入 `/raster-to-print @poster_highres.png` 就會自動完成文字轉外框、Logo/QR 精準描繪、寫實照片防護、3 mm 滿版出血與裁切線、視覺與 QR 驗證，並匯出通過體檢的 CMYK PDF。
+
+### 可調整參數與預設規格
+
+| 項目 | 預設值 | 可支援選項 |
+| :--- | :--- | :--- |
+| **輸出格式** | `SVG + PDF` | `SVG + PDF`、`SVG`、`PDF` |
+| **滿版出血** | 四周各 **`3 mm`** | 任意 mm 數值（如 `0mm`、`3mm`、`5mm`、`10mm`） |
+| **四角裁切線** | `開啟 (on)`（獨立圖層 `layer-crop-marks`，位於出血區外側） | `開啟 (on)`、`關閉 (off)` |
+| **區域 / ICC 標準** | `auto`（語系優先：亞洲 `JapanColor`、歐洲 `FOGRA39`、北美 `GRACoL`） | `auto`、`asia`、`eu`、`na` 或自訂 `.icc` 路徑 |
+
+### 常用情境
+
+- **一行快速出圖（全部預設）**：
+  ```text
+  /raster-to-print @poster_highres.png
+  ```
+- **明確指定輸出參數**：
+  ```text
+  /raster-to-print 原圖: @poster_highres.png, 出血: 3mm, 輸出: SVG + PDF
+  ```
+- **僅產出全外框印刷 SVG（供 Illustrator 微調）**：
+  ```text
+  /raster-to-print 原圖: @poster_highres.png, 輸出: SVG
+  ```
+- **大型展架 / 易拉寶（自訂出血、關閉裁切線）**：
+  ```text
+  /raster-to-print 原圖: @rollup_banner.png, 出血: 10mm, 裁切線: 關閉
+  ```
+- **歐洲印刷標準（`Coated FOGRA39`）**：
+  ```text
+  /raster-to-print 原圖: @poster_highres.png, ICC: CoatedFOGRA39
+  ```
+
+---
+
+## 技術架構與實戰挑戰
 
 ```mermaid
 flowchart TD
@@ -31,7 +90,7 @@ flowchart TD
     classDef outputStyle fill:#276749,stroke:#1C4532,stroke-width:2px,color:#fff;
 
     subgraph Inputs["輸入來源圖檔"]
-        IN["高解析海報 / DM 原圖<br/>(PNG / JPG)"]:::inputStyle
+        IN["高解析海報 / AI 生成圖檔<br/>(PNG / JPG)"]:::inputStyle
     end
 
     subgraph S1["階段 1：解析度把關、QR 解碼與 2D 切片 (inspect_image.py)"]
@@ -45,12 +104,12 @@ flowchart TD
 
     subgraph S3["階段 3：分層重建與一站式定稿驗證 (finalize_svg.py)"]
         LAY["圖層化向量重建<br/>(300 DPI 實體 mm 尺寸 + 漸層 + 卡片)"]:::stage3Style
-        FIN["一次完成：轉外框 + 3mm 出血裁切線 + 預覽與 QR 把關<br/>(FontTools 零文字 + resvg-py 渲染驗證)"]:::stage3Style
+        FIN["一次完成：碰撞檢查 + 轉外框 + 3mm 出血 + 2D 切片與 QR 把關<br/>(FontTools 零文字 + resvg-py 渲染驗證)"]:::stage3Style
         LAY --> FIN
     end
 
     subgraph S4["階段 4：CMYK PDF/X-1a 轉檔與體檢 (export_cmyk_pdf.py)"]
-        CMYK["Ghostscript PDF/X-1a + pikepdf 自動體檢<br/>(DeviceCMYK + 100% K + TrimBox/BleedBox + 零 RGB)"]:::stage4Style
+        CMYK["Ghostscript PDF/X-1a + pikepdf 自動體檢<br/>(PDF 1.3 + DeviceCMYK + 100% K + TrimBox/BleedBox)"]:::stage4Style
     end
 
     subgraph Deliverables["最終印刷交付產物"]
@@ -68,14 +127,41 @@ flowchart TD
     CMYK --> OUT_PDF
 ```
 
-1. **高解析把關、QR 解碼與自適應 2D 切片（`inspect_image.py`）**：確認像素尺寸並以 OpenCV 解碼 QR Code；依 Gemini 4 單張 `1,120 tokens` 預算自動將直式長圖（`1×N`）、橫向背板（`M×1`）或超大正方形圖（`N×N`）沿留白縫隙切塊（含 8% 重疊緩衝，每塊對齊 `1536 px`）。若圖片遭壓縮或屬寫實照片，Agent 會立即停止並提醒使用者。
-2. **Logo 零字體模擬規範（`trace_region.py`）**：嚴禁以系統字體替代任何公司 Logo 或合作夥伴字標，一律透過 `vtracer` 描繪成無白縫的堆疊向量路徑；QR Code 採 90° 銳利方格。
-3. **一站式碰撞檢查、轉外框、出血與自適應 2D 切片把關（`finalize_svg.py` + `outline_svg_text.py`）**：單次指令自動檢查描圖群組與文字是否誤重疊（回報精確像素以便縮小裁切重描）、完成文字全轉外框（無中文字型時自動快取開源 Noto Sans CJK）、延伸 `3 mm` 滿版出血與四角裁切線，並以 `resvg-py` 輸出沿留白縫隙切分的 2D 高解析預覽切片與驗證 QR Code，通過後才轉 PDF。
-4. **CMYK PDF/X-1a 與自動體檢（`export_cmyk_pdf.py`）**：轉為 PDF 1.3 `DeviceCMYK`（語系優先自動選區域 ICC，無 Chrome 時改用 `cairosvg` 備援），將四色黑正規化為純黑 `100% K`，寫入 `TrimBox` / `BleedBox`，並以 `pikepdf` 驗證 `OutputIntents`、零字體、零 RGB、零 `/SMask`、TAC 與極細線。
+### 我們面臨了哪些真實挑戰？如何解決？
+
+1. **長海報或超大展板直接看會糊，硬切又容易把字切一半**
+   - *挑戰*：Gemini 4 對單張圖片預設有 `1,120 tokens` 上限，整張 `2:5` 長海報或 `8000×8000` 展板直接讀取會被縮成模糊縮圖；但若無腦均分硬切，又可能把文字從正中間劈開。
+   - *解法*：`inspect_image.py` 與 `finalize_svg.py` 依模型預算自動算出 2D 網格（`1×N` / `M×1` / `N×N`，每塊對齊 `1536 px`），在預計切線 `±12%` 範圍內自動尋找最空白的留白縫隙下刀，並加上 `8%` 雙向重疊緩衝。
+
+2. **品牌 Logo 絕不能用系統字體硬拼，一般描圖又容易露白縫**
+   - *挑戰*：用 `<text>` 模擬公司 Logo 一定會有字形誤差；傳統分色輪廓描圖在相鄰色塊交界處常出現細微白縫。
+   - *解法*：明訂 Logo 嚴禁用字體模擬，`trace_region.py` 採用預編譯的 `vtracer` 堆疊樣條曲線（**免裝 Rust**）消除色塊白縫；QR Code 則採 90° 銳利直角多邊形原樣還原並實測掃描。
+
+3. **精簡版 Linux 容器沒有中文字體，轉外框失敗或變豆腐塊**
+   - *挑戰*：內文小字筆畫僅數像素，不能靠描圖、必須用真實字體排版後轉外框；但精簡 Linux 容器往往沒裝中文字體，甚至誤抓純英文字體變成空白或豆腐塊。
+   - *解法*：`outline_svg_text.py` 使用跨平台 `fonttools` + `uharfbuzz`，挑選字體時直接驗證 `cmap` 是否包含中文字（`U+4E2D`）；若本機缺中文字型，自動下載開源思源黑體（Noto Sans CJK Regular / Bold）快取至 `~/.cache/raster-to-print/fonts/`。
+
+4. **圖示描圖框切太寬，不小心把旁邊的字一起描進去導致重影**
+   - *挑戰*：若局部圖示描圖時裁切範圍稍微碰到鄰近文字，該字會同時存在「描圖層」與「文字外框層」，印出來呈現異常加粗或重影。
+   - *解法*：`finalize_svg.py` 在轉外框前自動執行「描圖群組 vs. 文字外框」座標重疊檢查，直接回報重疊像素數方便自動縮框重描，並把高解析 2D 切片視覺與 QR 驗證設為輸出 PDF 前的強制關卡。
+
+5. **SVG 沒有 CMYK、黑字變四色黑毛邊、旅行出差選錯地區印刷規範**
+   - *挑戰*：瀏覽器直出 PDF 仍是 RGB；一般 ICC 轉檔會把純黑轉成四色疊印毛邊；單靠時區判斷地區會讓出差中的設計師選錯印刷標準。
+   - *解法*：`export_cmyk_pdf.py` 透過 Ghostscript 轉成 PDF/X-1a（PDF 1.3、`DeviceCMYK`）、將四色黑正規化為單色純黑 `100% K`、以 `pikepdf` 寫入 `TrimBox`/`BleedBox` 並執行零 Java 輕量體檢（`OutputIntents`、0 字體、0 RGB、0 `/SMask`、TAC > 320% 與極細線 < 0.25 pt 警告）。`--region auto` 採「語系優先＋時區衝突提示」，出差旅行也不會誤選。
+
+6. **無瀏覽器伺服器環境與寫實照片處理**
+   - *挑戰*：精簡 Linux 伺服器常沒安裝 Chrome；寫實攝影圖片也不適合硬轉向量。
+   - *解法*：預覽渲染改用免瀏覽器的 `resvg-py`，PDF 中繼輸出支援 `cairosvg` 備援；遇到整張寫實照片直接提醒不適合並阻擋，混合版面中的局部人像／實拍圖絕不跑描圖，會先詢問使用者再決定後續處理。
 
 ---
 
-## 專案結構
+## 環境需求與專案結構
+
+- **[uv](https://docs.astral.sh/uv/)**：執行時自動載入所需的 Python 套件（無需手動 `pip install` 或安裝 Rust）。
+- **Google Chrome / Chromium** *(選配；無瀏覽器環境時 PDF 轉檔自動改用 `cairosvg`，PNG 預覽直接使用 `resvg-py`)*。
+- **Ghostscript + ICC Profiles** *(選配，僅匯出 CMYK PDF/X-1a 時需要)*：
+  - **Linux (Debian/Ubuntu)**：`sudo apt-get install -y ghostscript icc-profiles`
+  - **macOS**：`brew install ghostscript`
 
 ```text
 raster-to-print/
@@ -88,96 +174,14 @@ raster-to-print/
 │   └── raster-to-print/
 │       ├── SKILL.md             # Agent Skill 規範檔
 │       └── scripts/
-│           ├── inspect_image.py         # 原圖解析度檢查、分段裁切與 QR 解碼
+│           ├── inspect_image.py         # 原圖解析度檢查、QR 解碼與自適應 2D 切片
 │           ├── trace_region.py          # VTracer Logo 描圖與銳利 QR 方塊擷取
 │           ├── outline_svg_text.py      # 跨平台文字轉外框引擎 (FontTools + HarfBuzz)
-│           ├── finalize_svg.py          # 一站式轉外框、出血裁切線與 resvg-py 預覽把關
+│           ├── finalize_svg.py          # 一站式碰撞檢查、轉外框、出血與 2D 切片把關
 │           └── export_cmyk_pdf.py       # Ghostscript CMYK PDF/X-1a 轉檔與 Preflight 檢查
 ├── LICENSE
-├── README.md
-├── README.zh-TW.md
-├── README.zh-CN.md
-├── README.ja.md
-└── README.ko.md
+└── README*.md
 ```
-
----
-
-## 安裝方式
-
-### 1. 安裝 Antigravity Plugin
-
-```bash
-agy plugin install https://github.com/sylphlin/raster-to-print
-```
-
-### 2. 環境需求
-
-- **[uv](https://docs.astral.sh/uv/)**：執行時會自動載入所需的 Python 套件（`vtracer` 具預編譯套件，**不需安裝 Rust**）。
-- **Google Chrome / Chromium** *(選配；無瀏覽器環境時 PDF 轉檔自動改用 `cairosvg`，PNG 預覽直接使用 `resvg-py`)*。
-- **Ghostscript + ICC Profiles** *(選配，僅匯出 CMYK PDF/X-1a 時需要)*：
-  - **Linux (Debian/Ubuntu)**：`sudo apt-get install -y ghostscript icc-profiles`
-  - **macOS**：`brew install ghostscript`
-
----
-
-## Antigravity 使用方式與 Prompt 範例
-
-> [!IMPORTANT]
-> **請務必使用 `@檔案`（例如 `@poster_highres.png`）或貼上本機檔案路徑來指定圖片。** 切勿直接把圖片拖曳／貼上至聊天視窗中，因為聊天平台會自動將大圖壓縮成低解析度小圖，導致細小文字與 QR Code 模糊無法辨識。
-
-在 Antigravity 中直接輸入 `/raster-to-print` 即可觸發完整印前流程；文字轉外框、`vtracer` Logo/QR 描繪、`3 mm` 滿版出血、四角裁切線與語系優先區域 CMYK PDF/X-1a（`--region auto`）皆預設自動套用：
-
-### 預設規格總覽
-
-執行 `/raster-to-print @poster_highres.png` 會自動完成文字全轉外框、Logo/QR 精準描繪、寫實照片防護，以及寫入 `TrimBox`/`BleedBox` 與 PDF 1.3 印前體檢；以下為可自由調整的參數選項：
-
-| 項目 | 預設值 | 可支援選項 |
-| :--- | :--- | :--- |
-| **輸出格式** | `SVG + PDF`（全外框含出血 SVG + CMYK PDF/X-1a） | `SVG + PDF`、`SVG`、`PDF` |
-| **滿版出血** | 四周各 **`3 mm`** | 任意 mm 數值（如 `0mm`、`3mm`、`5mm`、`10mm`） |
-| **四角裁切線** | `開啟 (on)`（獨立圖層 `layer-crop-marks`，位於出血區外側） | `開啟 (on)`、`關閉 (off)` |
-| **區域 / ICC 標準** | `auto`（語系優先：亞洲 `JapanColor`、歐洲 `FOGRA39`、北美 `GRACoL`） | `auto`、`asia`、`eu`、`na` 或自訂 `.icc` 路徑 |
-
-### 情境 1：一行快速出圖（套用全部預設值）
-
-```text
-/raster-to-print @poster_highres.png
-```
-
-### 情境 2：明確指定輸出參數
-
-```text
-/raster-to-print 原圖: @poster_highres.png, 出血: 3mm, 輸出: SVG + PDF
-```
-
-### 情境 3：僅產出全外框印刷 SVG（供 Illustrator 微調）
-
-```text
-/raster-to-print 原圖: @poster_highres.png, 輸出: SVG
-```
-
-### 情境 4：大型展架 / 易拉寶（自訂出血寬度、關閉裁切線）
-
-```text
-/raster-to-print 原圖: @rollup_banner.png, 出血: 10mm, 裁切線: 關閉
-```
-
-### 情境 5：歐洲印刷標準（使用 `Coated FOGRA39`）
-
-```text
-/raster-to-print 原圖: @poster_highres.png, ICC: CoatedFOGRA39
-```
-
----
-
-## 產出檔案說明
-
-以輸入檔 `poster.png` 為例，流程會產出：
-
-1. **`poster_print.svg`**：依 300 DPI 換算實體 `mm` 尺寸的分層純向量 SVG，所有文字皆已轉為 `<path>`（零 `<text>` 標籤）。
-2. **`poster_print_bleed.svg`**：含滿版出血延伸與四角裁切線的印刷用 SVG，可直接在 Adobe Illustrator 中開啟編輯。
-3. **`poster_print_cmyk.pdf`**：符合 **PDF/X-1a**（PDF 1.3、`DeviceCMYK`）標準的印刷用 PDF，含 `TrimBox` / `BleedBox` 並已通過 Preflight 檢查。
 
 ---
 

@@ -11,13 +11,74 @@
 
 ---
 
-## 概要
+## なぜこの Skill が必要か？
 
-**Raster to Print (`raster-to-print`)** は、高解像度のラスター画像（ポスター、チラシ、インフォグラフィックの `PNG` / `JPG`）を**印刷用フルベクターデータ**へ変換する Antigravity Agent Skill です。**VTracer** による隙間ゼロのロゴトレース、90度シャープな QR コード保持、**FontTools + HarfBuzz** によるクロスプラットフォームの文字アウトライン化（`<text>` 要素ゼロ）、調整可能な**塗り足し（Bleed）とトンボ（Crop Marks）**、および **Ghostscript + pikepdf** による CMYK PDF/X-1a 出力と自動プリフライトチェックを統合しています。
+### 解決したい課題
+
+画像生成 AI を使えばポスターやチラシ、インフォグラフィックを数秒で作れますが、出力されるのはフラットなラスター画像（`PNG` / `JPG`）のみで、**編集可能な元デザインデータ（`.ai` / `.psd`）が存在しません**——これが本 Skill を開発した原点です（元データを紛失した一般画像でも同様です）。そのまま商業印刷へ入稿しようとすると、次の問題が起きがちです。
+
+- **一般的な自動トレースでは細部が崩れる**：小さな文字が潰れ、企業ロゴの形が歪み、QR コードが読み取れなくなります。
+- **入稿トラブルが起きやすい**：フォント欠落による文字化け、塗り足し不足による白フチ、黒文字が 4 色掛け合わせになって滲む問題が発生します。
+
+### `raster-to-print` の解決アプローチ
+
+Antigravity で高解像度画像を `@ファイル` で渡すだけで、**Linux / macOS の両環境**でそのまま使える**2種類の印刷用データ**を生成します。
+
+1. **Illustrator で編集できるベクター SVG**（`<name>_print_bleed.svg`）：全文字アウトライン化済み、企業ロゴと QR コードを忠実に再現、塗り足しとトンボ付き。
+2. **そのまま入稿できる印刷用 CMYK PDF**（`<name>_print_cmyk.pdf`）：地域の印刷カラー規格を適用し、入稿前チェックも自動実行。
 
 ---
 
-## アーキテクチャと処理フロー
+## クイックスタート
+
+### 1. インストール
+
+```bash
+agy plugin install https://github.com/sylphlin/raster-to-print
+```
+
+### 2. Antigravity での使い方
+
+> [!IMPORTANT]
+> **画像は必ず `@ファイル`（例：`@poster_highres.png`）またはローカルファイルパスで指定してください。** チャット欄へ直接画像をドラッグ＆ドロップ／貼り付けすると、自動的に低解像度へ圧縮され、小さな文字や QR コードが読み取れなくなります。
+
+`/raster-to-print @poster_highres.png` を実行するだけで、文字のアウトライン化、ロゴ／QR トレース、写真ガード、`3 mm` 塗り足し＋トンボ、視覚／QR 検証、CMYK PDF 出力まで自動で完了します。
+
+### カスタマイズ可能な設定
+
+| 項目 | デフォルト値 | 対応オプション |
+| :--- | :--- | :--- |
+| **出力形式** | `SVG + PDF` | `SVG + PDF`、`SVG`、`PDF` |
+| **塗り足し（Bleed）** | 上下左右 **`3 mm`** | 任意の mm 値（`0mm`、`3mm`、`5mm`、`10mm` 等） |
+| **コーナートンボ** | `on`（`layer-crop-marks` レイヤー） | `on`、`off` |
+| **地域 / ICC 規格** | `auto`（ロケール優先：アジア `JapanColor`、欧州 `FOGRA39`、北米 `GRACoL`） | `auto`、`asia`、`eu`、`na`、または `.icc` パス指定 |
+
+### 利用シナリオ
+
+- **ワンライン高速変換（デフォルト設定）**：
+  ```text
+  /raster-to-print @poster_highres.png
+  ```
+- **出力パラメータを明示指定**：
+  ```text
+  /raster-to-print 元画像: @poster_highres.png, 塗り足し: 3mm, 出力: SVG + PDF
+  ```
+- **印刷用 SVG のみ出力（Illustrator 編集用）**：
+  ```text
+  /raster-to-print 元画像: @poster_highres.png, 出力: SVG
+  ```
+- **大型バナー（カスタム塗り足し・トンボなし）**：
+  ```text
+  /raster-to-print 元画像: @rollup_banner.png, 塗り足し: 10mm, トンボ: なし
+  ```
+- **欧州印刷規格（`Coated FOGRA39`）**：
+  ```text
+  /raster-to-print 元画像: @poster_highres.png, ICC: CoatedFOGRA39
+  ```
+
+---
+
+## 技術アーキテクチャと実戦での課題解決
 
 ```mermaid
 flowchart TD
@@ -29,7 +90,7 @@ flowchart TD
     classDef outputStyle fill:#276749,stroke:#1C4532,stroke-width:2px,color:#fff;
 
     subgraph Inputs["入力画像"]
-        IN["高解像度ポスター / チラシ<br/>(PNG / JPG)"]:::inputStyle
+        IN["高解像度ポスター / AI 生成画像<br/>(PNG / JPG)"]:::inputStyle
     end
 
     subgraph S1["Stage 1: 解像度確認・QRデコード・2D タイル分割 (inspect_image.py)"]
@@ -43,12 +104,12 @@ flowchart TD
 
     subgraph S3["Stage 3: レイヤー構築・一括仕上げ検証 (finalize_svg.py)"]
         LAY["レイヤー分けベクター再構築<br/>(300 DPI mm 寸法 + グラデーション)"]:::stage3Style
-        FIN["一括実行：アウトライン化 + 3mm 塗り足し・トンボ + 視覚/QR 検証<br/>(FontTools + resvg-py)"]:::stage3Style
+        FIN["一括実行：衝突検査 + アウトライン化 + 3mm 塗り足し + 2D 検証<br/>(FontTools + resvg-py)"]:::stage3Style
         LAY --> FIN
     end
 
     subgraph S4["Stage 4: CMYK PDF/X-1a 出力・プリフライト (export_cmyk_pdf.py)"]
-        CMYK["Ghostscript PDF/X-1a + pikepdf プリフライト<br/>(DeviceCMYK + 100% K + TrimBox/BleedBox)"]:::stage4Style
+        CMYK["Ghostscript PDF/X-1a + pikepdf プリフライト<br/>(PDF 1.3 + DeviceCMYK + 100% K + TrimBox/BleedBox)"]:::stage4Style
     end
 
     subgraph Deliverables["最終印刷成果物"]
@@ -66,75 +127,27 @@ flowchart TD
     CMYK --> OUT_PDF
 ```
 
-1. **高解像度チェック・QR デコード・適応型 2D タイル分割（`inspect_image.py`）**：ピクセル寸法確認と OpenCV QR デコードに加え、Gemini 4 の画像予算（`1,120 tokens`）に合わせて縦長・横長・大判正方形画像を余白溝に沿って自動分割（8% オーバーラップ、各タイル `1536 px`）。
-2. **ロゴのフォント近似禁止（`trace_region.py`）**：企業ロゴやパートナー標章をシステムフォントで代用せず、`vtracer` スタックスプラインで隙間なくトレースし、QR コードは 90° シャープなポリゴンで保持します。
-3. **一括衝突チェック・アウトライン化・塗り足し・2D 検証ゲート（`finalize_svg.py` + `outline_svg_text.py`）**：トレース領域と `<text>` の重なりを自動検出し、全文字をアウトライン化（最小 Linux 環境では Noto Sans CJK を自動キャッシュ）、`3 mm` 塗り足しとトンボを追加し、`resvg-py` 2D プレビュータイルと QR 検証を通過してから PDF へ進みます。
-4. **CMYK PDF/X-1a 出力と自動プリフライト（`export_cmyk_pdf.py`）**：ロケール優先の地域 ICC（`--region auto`）と Ghostscript で PDF 1.3 `DeviceCMYK` へ変換（Chrome 不在時は `cairosvg` フォールバック）、リッチブラックを純黒 `100% K` へ正規化し、`pikepdf` で `OutputIntents`・フォント 0・RGB 0・`/SMask` 0・TAC・極細線を検証します。
+### 直面した課題と解決策
+
+1. **縦長ポスターや大判画像はそのままでは細部が潰れ、単純分割では文字が切れる**
+   - *解決策*：Gemini 4 の画像予算（`1,120 tokens`）に合わせて `1536 px` 単位の 2D グリッドを計算し、`±12%` の範囲から余白溝を自動検出して `8%` オーバーラップ付きで分割します。
+2. **ロゴをフォントで代用すると崩れ、通常のトレースでは色境に白隙間が出る**
+   - *解決策*：ロゴに `<text>` を使わず、Rust 不要の `vtracer` スタックスプラインで隙間なくトレースし、QR コードは 90° シャープポリゴンで保持します。
+3. **最小 Linux 環境に日本語・中国語フォントがなくアウトライン化できない**
+   - *解決策*：`fonttools` + `uharfbuzz` で `cmap` の CJK 対応を検証し、ローカルに無い場合はオープンソースの Noto Sans CJK を `~/.cache/raster-to-print/fonts/` へ自動キャッシュします。
+4. **トレース範囲が広すぎて隣接文字が二重描画される**
+   - *解決策*：`finalize_svg.py` がトレース領域と `<text>` の重なりをピクセル単位で検出・警告し、2D タイル視覚／QR 検証を通過してから PDF 出力へ進みます。
+5. **SVG には CMYK がなく、黒文字が 4 色掛け合わせになる／出張時の地域誤判定**
+   - *解決策*：Ghostscript + `pikepdf` で PDF/X-1a（PDF 1.3）へ変換し、リッチブラックを純黒 `100% K` へ正規化、Java 不要のプリフライト（`OutputIntents`・0 フォント・0 RGB・0 `/SMask`・TAC・極細線）を実施。地域自動判定はタイムゾーンより OS ロケールを優先します。
+6. **Chrome がないサーバー環境と写真コンテンツへの対応**
+   - *解決策*：プレビューは `resvg-py`、PDF は `cairosvg` フォールバックに対応。全面写真は即時ブロックし、部分写真を含む場合はトレースせずユーザーへ確認します。
 
 ---
 
-## インストール
+## 前提条件とライセンス
 
-```bash
-agy plugin install https://github.com/sylphlin/raster-to-print
-```
-
-- **[uv](https://docs.astral.sh/uv/)**：依存パッケージを自動取得します（Rust コンパイラ不要）。
-- **Google Chrome / Chromium** *（任意：ブラウザがない場合は `cairosvg` で PDF 生成、`resvg-py` で PNG プレビューを実行）*。
-- **Ghostscript + ICC Profiles** *（CMYK PDF/X-1a 出力時のみ）*：`sudo apt-get install -y ghostscript icc-profiles`（Linux）または `brew install ghostscript`（macOS）。
-
----
-
-## Antigravity での使用例（プロンプト）
-
-> [!IMPORTANT]
-> **画像は必ず `@ファイル`（例：`@poster_highres.png`）またはローカルファイルパスで指定してください。** チャット欄へ直接画像をドラッグ＆ドロップ／貼り付けすると、自動的に低解像度へ圧縮され、小さな文字や QR コードが読み取れなくなります。
-
-文字のアウトライン化、`vtracer` ロゴ／QR トレース、`3 mm` 塗り足し、トンボ、ロケール優先の地域別 CMYK PDF/X-1a（`--region auto`）は**すべてデフォルトで有効**です。変更したい項目のみ指定してください。
-
-### デフォルト設定一覧
-
-`/raster-to-print @poster_highres.png` を実行すると、文字アウトライン化、ロゴ/QR トレース、写真ガード、`TrimBox`/`BleedBox` 設定および PDF 1.3 プリフライト検査が自動で行われます。変更可能なオプションは以下のとおりです：
-
-| 項目 | デフォルト値 | 対応オプション |
-| :--- | :--- | :--- |
-| **出力形式** | `SVG + PDF`（アウトライン SVG + CMYK PDF/X-1a） | `SVG + PDF`、`SVG`、`PDF` |
-| **塗り足し（Bleed）** | 上下左右 **`3 mm`** | 任意の mm 値（`0mm`、`3mm`、`5mm`、`10mm` 等） |
-| **コーナートンボ** | `on`（`layer-crop-marks` レイヤー） | `on`、`off` |
-| **地域 / ICC 規格** | `auto`（ロケール優先：アジア `JapanColor`、欧州 `FOGRA39`、北米 `GRACoL`） | `auto`、`asia`、`eu`、`na`、または `.icc` パス指定 |
-
-### シナリオ 1：ワンライン高速変換（すべてデフォルト）
-
-```text
-/raster-to-print @poster_highres.png
-```
-
-### シナリオ 2：出力パラメータを明示指定
-
-```text
-/raster-to-print 元画像: @poster_highres.png, 塗り足し: 3mm, 出力: SVG + PDF
-```
-
-### シナリオ 3：印刷用 SVG のみ出力（Illustrator 編集用）
-
-```text
-/raster-to-print 元画像: @poster_highres.png, 出力: SVG
-```
-
-### シナリオ 4：大型バナー（カスタム塗り足し・トンボなし）
-
-```text
-/raster-to-print 元画像: @rollup_banner.png, 塗り足し: 10mm, トンボ: なし
-```
-
-### シナリオ 5：欧州印刷規格（`Coated FOGRA39`）
-
-```text
-/raster-to-print 元画像: @poster_highres.png, ICC: CoatedFOGRA39
-```
-
----
-
-## ライセンス
+- **[uv](https://docs.astral.sh/uv/)**（依存パッケージを自動取得・Rust 不要）
+- **Google Chrome / Chromium** *（任意：不在時は `cairosvg` / `resvg-py` を使用）*
+- **Ghostscript + ICC Profiles** *（CMYK PDF/X-1a 出力時のみ）*：`sudo apt-get install -y ghostscript icc-profiles`（Linux）または `brew install ghostscript`（macOS）
 
 [MIT License](LICENSE)
