@@ -24,39 +24,76 @@ DEFAULT_FONT_SEARCH_DIRS = [
     os.path.expanduser("~/Library/Fonts"),
 ]
 
+NON_TEXT_FONT_PATTERNS = (
+    "symbol",
+    "emoji",
+    "math",
+    "wingding",
+    "dingbat",
+    "ornament",
+    "webding",
+    "lastresort",
+)
+
+BOLD_FILENAME_MARKERS = ("bold", "heavy", "black", "semibold", "demibold", "extrabold")
+
 PREFERRED_CJK_BOLD_PATTERNS = [
+    "NotoSansCJKsc-Bold",
+    "NotoSansCJKtc-Bold",
+    "NotoSansCJKjp-Bold",
+    "NotoSansCJKkr-Bold",
     "NotoSansCJK-Bold",
     "NotoSansSC-Bold",
+    "NotoSansTC-Bold",
+    "NotoSansJP-Bold",
+    "NotoSansKR-Bold",
     "SourceHanSansSC-Bold",
     "SourceHanSansCN-Bold",
+    "SourceHanSansTC-Bold",
+    "SourceHanSansJP-Bold",
+    "SourceHanSansKR-Bold",
     "NotoSansCJK",
     "NotoSansSC",
     "SourceHanSans",
     "PingFang",
     "Hiragino",
+    "AppleSDGothicNeo",
     "WenQuanYi",
     "Arial Unicode",
 ]
 
 PREFERRED_CJK_PATTERNS = [
+    "NotoSansCJKsc-Regular",
+    "NotoSansCJKtc-Regular",
+    "NotoSansCJKjp-Regular",
+    "NotoSansCJKkr-Regular",
     "NotoSansCJK-Regular",
     "NotoSansSC-Regular",
+    "NotoSansTC-Regular",
+    "NotoSansJP-Regular",
+    "NotoSansKR-Regular",
     "SourceHanSansSC-Regular",
+    "SourceHanSansTC-Regular",
+    "SourceHanSansJP-Regular",
+    "SourceHanSansKR-Regular",
     "NotoSansCJK",
     "NotoSansSC",
     "SourceHanSans",
     "PingFang",
     "Hiragino",
+    "AppleSDGothicNeo",
     "WenQuanYi",
     "Arial Unicode",
 ]
 
 PREFERRED_LATIN_PATTERNS = [
+    "Inter-Regular",
     "Inter",
     "Roboto-Regular",
     "Roboto",
     "NotoSans-Regular",
     "HelveticaNeue",
+    "LiberationSans-Regular",
     "LiberationSans",
     "DejaVuSans",
     "Arial",
@@ -72,41 +109,163 @@ PREFERRED_LATIN_BOLD_PATTERNS = [
     "Arial-Bold",
 ]
 
+# Script-specific marker sets for CJK font selection (mutually exclusive TC vs SC forms)
+TC_MARKERS = set(
+    "體臺灣國會與為這來時點經發業對開學關門問間車電語說讀買賣讓給從進運選還畫圖書寫廣應實線網設製產質標準機構數據訊號"
+)
+SC_MARKERS = set(
+    "体湾国会与为这来时点经发业对开学习关门问间车电语说读买卖让给从进运选还画图书写广应实线网设产质标准机构数据讯号简"
+)
+
+SCRIPT_PROBE_CHARS = {
+    "sc": "中国的人文",
+    "tc": "臺灣國語文",
+    "ja": "日本の文字あア",
+    "ko": "한국어문자가",
+}
 
 FONT_CACHE_DIR = os.path.expanduser("~/.cache/raster-to-print/fonts")
-NOTO_CJK_FALLBACK_URLS = {
-    "NotoSansCJKsc-Regular.otf": "https://github.com/notofonts/noto-cjk/raw/main/Sans/OTF/SimplifiedChinese/NotoSansCJKsc-Regular.otf",
-    "NotoSansCJKsc-Bold.otf": "https://github.com/notofonts/noto-cjk/raw/main/Sans/OTF/SimplifiedChinese/NotoSansCJKsc-Bold.otf",
+NOTO_CJK_FALLBACK_URLS_BY_SCRIPT = {
+    "sc": {
+        "NotoSansCJKsc-Regular.otf": "https://github.com/notofonts/noto-cjk/raw/main/Sans/OTF/SimplifiedChinese/NotoSansCJKsc-Regular.otf",
+        "NotoSansCJKsc-Bold.otf": "https://github.com/notofonts/noto-cjk/raw/main/Sans/OTF/SimplifiedChinese/NotoSansCJKsc-Bold.otf",
+    },
+    "tc": {
+        "NotoSansCJKtc-Regular.otf": "https://github.com/notofonts/noto-cjk/raw/main/Sans/OTF/TraditionalChinese/NotoSansCJKtc-Regular.otf",
+        "NotoSansCJKtc-Bold.otf": "https://github.com/notofonts/noto-cjk/raw/main/Sans/OTF/TraditionalChinese/NotoSansCJKtc-Bold.otf",
+    },
+    "ja": {
+        "NotoSansCJKjp-Regular.otf": "https://github.com/notofonts/noto-cjk/raw/main/Sans/OTF/Japanese/NotoSansCJKjp-Regular.otf",
+        "NotoSansCJKjp-Bold.otf": "https://github.com/notofonts/noto-cjk/raw/main/Sans/OTF/Japanese/NotoSansCJKjp-Bold.otf",
+    },
+    "ko": {
+        "NotoSansCJKkr-Regular.otf": "https://github.com/notofonts/noto-cjk/raw/main/Sans/OTF/Korean/NotoSansCJKkr-Regular.otf",
+        "NotoSansCJKkr-Bold.otf": "https://github.com/notofonts/noto-cjk/raw/main/Sans/OTF/Korean/NotoSansCJKkr-Bold.otf",
+    },
 }
+NOTO_CJK_FALLBACK_URLS = NOTO_CJK_FALLBACK_URLS_BY_SCRIPT["sc"]
+
+
+def is_non_text_font(path: str) -> bool:
+    """Return True if the font filename matches a symbol, emoji, or math font."""
+    name_low = os.path.basename(path).lower()
+    return any(pat in name_low for pat in NON_TEXT_FONT_PATTERNS)
+
+
+def extract_non_ascii_chars(svg_text: str) -> set[int]:
+    """Collect unique non-ASCII codepoints inside SVG <text> elements."""
+    cps: set[int] = set()
+    for m in re.finditer(r"<text\b[^>]*>([\s\S]*?)</text>", svg_text):
+        plain = html.unescape(re.sub(r"<[^>]+>", "", m.group(1)))
+        for ch in plain:
+            if ord(ch) > 127 and not ch.isspace():
+                cps.add(ord(ch))
+    return cps
+
+
+def filter_cjk_codepoints(codepoints: set[int]) -> set[int]:
+    """Keep codepoints in CJK, Kana, and Hangul Unicode blocks."""
+    out: set[int] = set()
+    for cp in codepoints:
+        if (
+            0x3000 <= cp <= 0x30FF
+            or 0x3130 <= cp <= 0x318F
+            or 0x3400 <= cp <= 0x4DBF
+            or 0x4E00 <= cp <= 0x9FFF
+            or 0xAC00 <= cp <= 0xD7AF
+            or 0x1100 <= cp <= 0x11FF
+            or 0xF900 <= cp <= 0xFAFF
+            or 0xFF00 <= cp <= 0xFFEF
+        ):
+            out.add(cp)
+    return out
+
+
+def detect_cjk_script(codepoints: set[int]) -> str:
+    """Detect primary CJK script ('ko', 'ja', 'tc', or 'sc') from codepoints."""
+    if any(0xAC00 <= cp <= 0xD7AF or 0x1100 <= cp <= 0x11FF or 0x3130 <= cp <= 0x318F for cp in codepoints):
+        return "ko"
+    if any(0x3040 <= cp <= 0x30FF or 0xFF65 <= cp <= 0xFF9F for cp in codepoints):
+        return "ja"
+    tc_hits = sum(1 for cp in codepoints if chr(cp) in TC_MARKERS)
+    sc_hits = sum(1 for cp in codepoints if chr(cp) in SC_MARKERS)
+    if tc_hits > sc_hits:
+        return "tc"
+    return "sc"
+
+
+def get_cjk_patterns(script: str, bold: bool = False) -> list[str]:
+    """Return ordered font filename prefixes for the target CJK script and weight."""
+    spec = {
+        "sc": ("sc", "SC", "SC", ["SourceHanSansCN", "PingFang", "Hiragino Sans GB", "WenQuanYi"]),
+        "tc": ("tc", "TC", "TC", ["SourceHanSansTW", "SourceHanSansHK", "PingFang", "STHeiti", "Hiragino"]),
+        "ja": ("jp", "JP", "JP", ["Hiragino Sans", "Hiragino Kaku Gothic", "YuGothic", "IPAexGothic", "IPAGothic"]),
+        "ko": ("kr", "KR", "KR", ["AppleSDGothicNeo", "NanumGothic", "Malgun", "UnDotum"]),
+    }
+    noto_tag, sans_tag, source_tag, locals_list = spec.get(script, spec["sc"])
+    weight = "Bold" if bold else "Regular"
+    other_tags = [t for t in ("sc", "tc", "jp", "kr") if t != noto_tag]
+    return [
+        f"NotoSansCJK{noto_tag}-{weight}",
+        f"NotoSansCJK-{weight}",
+        f"NotoSans{sans_tag}-{weight}",
+        f"SourceHanSans{source_tag}-{weight}",
+        *[f"NotoSansCJK{t}-{weight}" for t in other_tags],
+        *locals_list,
+        f"NotoSansCJK{noto_tag}",
+        "NotoSansCJK",
+        f"NotoSans{sans_tag}",
+        "SourceHanSans",
+        "Arial Unicode",
+    ]
 
 
 def collect_font_files() -> list[str]:
-    """Collect all TTF/OTF/TTC font files across standard Linux and macOS font dirs once."""
+    """Collect sorted TTF/OTF/TTC font files across standard Linux and macOS font dirs."""
     candidates: list[str] = []
     for root in [*DEFAULT_FONT_SEARCH_DIRS, FONT_CACHE_DIR]:
         if not os.path.isdir(root):
             continue
         for ext in ("*.ttf", "*.otf", "*.ttc"):
             candidates.extend(glob.glob(os.path.join(root, "**", ext), recursive=True))
-    return candidates
+    return sorted(set(candidates))
 
 
-def font_supports_cjk(path: str) -> bool:
-    """Verify the font cmap actually contains CJK ideographs (e.g. U+4E2D) to avoid tofu."""
+def font_coverage_ratio(path: str, codepoints: set[int]) -> float:
+    """Return the fraction of codepoints present in the font cmap (0.0 for symbol fonts)."""
+    if not codepoints or is_non_text_font(path):
+        return 0.0
     try:
         tt = TTFont(path, fontNumber=0, lazy=True)
         cmap = tt.getBestCmap() or {}
         tt.close()
-        return 0x4E2D in cmap
+        covered = sum(1 for cp in codepoints if cp in cmap)
+        return covered / len(codepoints)
     except Exception:
+        return 0.0
+
+
+def font_supports_cjk(
+    path: str,
+    codepoints: set[int] | None = None,
+    script: str = "sc",
+    min_coverage: float = 0.90,
+) -> bool:
+    """Verify the font covers the target SVG codepoints (or script probe chars) without symbol fonts."""
+    if is_non_text_font(path):
         return False
+    if codepoints:
+        return font_coverage_ratio(path, codepoints) >= min_coverage
+    probe = {ord(ch) for ch in SCRIPT_PROBE_CHARS.get(script, SCRIPT_PROBE_CHARS["sc"])}
+    return font_coverage_ratio(path, probe) >= 1.0
 
 
-def ensure_cached_noto_cjk() -> tuple[str | None, str | None]:
-    """Download open-source Noto Sans CJK (Regular/Bold) into local cache if no CJK font exists."""
+def ensure_cached_noto_cjk(script: str = "sc") -> tuple[str | None, str | None]:
+    """Download open-source Noto Sans CJK (Regular/Bold) for the script into local cache."""
     os.makedirs(FONT_CACHE_DIR, exist_ok=True)
+    url_map = NOTO_CJK_FALLBACK_URLS_BY_SCRIPT.get(script, NOTO_CJK_FALLBACK_URLS_BY_SCRIPT["sc"])
     paths: list[str | None] = []
-    for fname, url in NOTO_CJK_FALLBACK_URLS.items():
+    for fname, url in url_map.items():
         dest = os.path.join(FONT_CACHE_DIR, fname)
         if not os.path.exists(dest):
             try:
@@ -116,29 +275,105 @@ def ensure_cached_noto_cjk() -> tuple[str | None, str | None]:
                 print(f"[Font Fallback] Could not download {fname}: {exc}")
                 paths.append(None)
                 continue
-        paths.append(dest if font_supports_cjk(dest) else None)
+        paths.append(dest if font_supports_cjk(dest, script=script) else None)
     return paths[0], paths[1] or paths[0]
 
 
 def find_system_font(
-    candidates: list[str], patterns: list[str], require_cjk: bool = False
+    candidates: list[str],
+    patterns: list[str],
+    require_cjk: bool = False,
+    required_codepoints: set[int] | None = None,
+    script: str = "sc",
+    want_bold: bool = False,
 ) -> str | None:
-    """Find the first matching non-italic font file from pre-scanned candidates."""
-    for pat in patterns:
-        pat_low = pat.lower()
-        for path in candidates:
-            name_low = os.path.basename(path).lower()
-            if "italic" in name_low or "oblique" in name_low:
-                continue
-            if name_low.startswith(pat_low):
-                if not require_cjk or font_supports_cjk(path):
+    """Find the best matching non-italic, non-symbol font from pre-scanned candidates."""
+    def _eligible(path: str, allow_bold_name: bool) -> bool:
+        name_low = os.path.basename(path).lower()
+        if "italic" in name_low or "oblique" in name_low or is_non_text_font(path):
+            return False
+        if not want_bold and not allow_bold_name and any(b in name_low for b in BOLD_FILENAME_MARKERS):
+            return False
+        return True
+
+    def _matches_coverage(path: str) -> bool:
+        if not require_cjk:
+            return True
+        return font_supports_cjk(path, codepoints=required_codepoints, script=script)
+
+    for allow_bold_name in (False, True) if not want_bold else (True,):
+        for pat in patterns:
+            pat_low = pat.lower()
+            for path in candidates:
+                if not _eligible(path, allow_bold_name):
+                    continue
+                if os.path.basename(path).lower().startswith(pat_low) and _matches_coverage(path):
                     return path
+
     if require_cjk:
-        for path in candidates:
-            if font_supports_cjk(path):
-                return path
+        for allow_bold_name in (False, True) if not want_bold else (True,):
+            for path in candidates:
+                if _eligible(path, allow_bold_name) and _matches_coverage(path):
+                    return path
         return None
+
+    for path in candidates:
+        if _eligible(path, allow_bold_name=True):
+            return path
     return candidates[0] if candidates else None
+
+
+def resolve_fonts_for_svg(
+    raw_svg: str,
+    explicit_cjk: str | None = None,
+    explicit_latin: str | None = None,
+    candidates: list[str] | None = None,
+) -> tuple[str, str, str, str]:
+    """Resolve (cjk_reg, cjk_bold, latin_reg, latin_bold) using actual SVG text coverage."""
+    non_ascii = extract_non_ascii_chars(raw_svg)
+    cjk_cps = filter_cjk_codepoints(non_ascii)
+    script = detect_cjk_script(cjk_cps) if cjk_cps else "sc"
+
+    if candidates is None:
+        candidates = [] if (explicit_cjk and explicit_latin) else collect_font_files()
+
+    latin_reg = explicit_latin or find_system_font(candidates, PREFERRED_LATIN_PATTERNS, want_bold=False)
+    latin_bold = explicit_latin or find_system_font(candidates, PREFERRED_LATIN_BOLD_PATTERNS, want_bold=True) or latin_reg
+
+    if explicit_cjk:
+        cjk_reg = explicit_cjk
+        cjk_bold = explicit_cjk
+    else:
+        reg_pats = get_cjk_patterns(script, bold=False)
+        bold_pats = get_cjk_patterns(script, bold=True)
+        cjk_reg = find_system_font(
+            candidates, reg_pats, require_cjk=True, required_codepoints=cjk_cps or None, script=script, want_bold=False
+        )
+        cjk_bold = (
+            find_system_font(
+                candidates, bold_pats, require_cjk=True, required_codepoints=cjk_cps or None, script=script, want_bold=True
+            )
+            or cjk_reg
+        )
+        if not cjk_reg and cjk_cps:
+            cjk_reg, cjk_bold = ensure_cached_noto_cjk(script=script)
+        if not cjk_reg and not cjk_cps:
+            cjk_reg = latin_reg
+            cjk_bold = latin_bold or latin_reg
+
+    latin_reg = latin_reg or cjk_reg
+    latin_bold = latin_bold or latin_reg
+
+    if not cjk_reg:
+        raise SystemExit(
+            f"No CJK font found for script '{script}' and auto-download failed. "
+            "Install fonts-noto-cjk (Linux) or pass --cjk-font /path/to/font.ttf"
+        )
+
+    assert cjk_bold and latin_reg and latin_bold
+    print(f"Using CJK ({script}) regular: {cjk_reg} | bold: {cjk_bold}")
+    print(f"Using Latin regular: {latin_reg} | bold: {latin_bold}")
+    return cjk_reg, cjk_bold, latin_reg, latin_bold
 
 
 def find_face_index(path: str, want_bold: bool) -> int:
@@ -365,21 +600,12 @@ def main() -> None:
     parser.add_argument("--latin-font", default=None, help="Path to Latin TTF/OTF/TTC font file")
     args = parser.parse_args()
 
-    candidates = [] if (args.cjk_font and args.latin_font) else collect_font_files()
-    cjk_reg = args.cjk_font or find_system_font(candidates, PREFERRED_CJK_PATTERNS, require_cjk=True)
-    cjk_bold = args.cjk_font or find_system_font(candidates, PREFERRED_CJK_BOLD_PATTERNS, require_cjk=True) or cjk_reg
-    if not cjk_reg:
-        cjk_reg, cjk_bold = ensure_cached_noto_cjk()
-    latin_reg = args.latin_font or find_system_font(candidates, PREFERRED_LATIN_PATTERNS) or cjk_reg
-    latin_bold = args.latin_font or find_system_font(candidates, PREFERRED_LATIN_BOLD_PATTERNS) or latin_reg
-    if not cjk_reg:
-        raise SystemExit(
-            "No CJK font found and auto-download failed. "
-            "Install fonts-noto-cjk (Linux) or pass --cjk-font /path/to/font.ttf"
-        )
+    with open(args.input_svg, encoding="utf-8") as f:
+        raw_svg = f.read()
 
-    print(f"Using CJK regular: {cjk_reg} | bold: {cjk_bold}")
-    print(f"Using Latin regular: {latin_reg} | bold: {latin_bold}")
+    cjk_reg, cjk_bold, latin_reg, latin_bold = resolve_fonts_for_svg(
+        raw_svg, args.cjk_font, args.latin_font
+    )
     outline_svg(args.input_svg, args.output_svg or args.input_svg, cjk_reg, cjk_bold, latin_reg, latin_bold)
 
 

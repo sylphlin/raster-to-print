@@ -34,8 +34,8 @@ ICC_SEARCH_DIRS = [
 
 ICC_PROFILES_BY_REGION = {
     "asia": ["JapanColor2011Coated", "JapanColor2001Coated"],
-    "eu": ["PSOcoated_v3", "CoatedFOGRA39", "ISOCoatedv2"],
-    "na": ["GRACoL2006_Coated1v2", "GRACoL2013", "USWebCoatedSWOP"],
+    "eu": ["PSOcoated_v3", "CoatedFOGRA39", "FOGRA39L_coated", "ISOCoatedv2"],
+    "na": ["GRACoL2006_Coated1v2", "GRACoL2013", "GRACoL_TR006_coated", "USWebCoatedSWOP", "SWOP_TR003_coated_3"],
 }
 
 
@@ -94,20 +94,24 @@ def find_chrome() -> str | None:
     return None
 
 
-def find_icc_profile(explicit: str | None, region: str) -> str | None:
+def find_icc_profile(
+    explicit: str | None, region: str, search_dirs: list[str] | None = None
+) -> str | None:
+    """Locate the preferred CMYK ICC profile for the target region."""
     if explicit:
         return explicit if os.path.exists(explicit) else None
     files: list[str] = []
-    for d in ICC_SEARCH_DIRS:
+    for d in search_dirs if search_dirs is not None else ICC_SEARCH_DIRS:
         if os.path.isdir(d):
             files.extend(glob.glob(os.path.join(d, "**", "*.icc"), recursive=True))
             files.extend(glob.glob(os.path.join(d, "**", "*.icm"), recursive=True))
+    files.sort()
     patterns = ICC_PROFILES_BY_REGION.get(region, ICC_PROFILES_BY_REGION["asia"])
     for pat in patterns:
         for f in files:
             if pat.lower() in os.path.basename(f).lower():
                 return f
-    # Fallback across all regions if the preferred regional profile is missing locally
+    # Fall back across all regions if the preferred regional profile is missing locally
     for fallback_pats in ICC_PROFILES_BY_REGION.values():
         for pat in fallback_pats:
             for f in files:
@@ -191,8 +195,37 @@ def _normalize_cmyk_stream(stream_bytes: bytes) -> bytes:
     return _CMYK_BLACK_RE.sub(repl, stream_bytes)
 
 
-def finalize_cmyk_pdf(pdf_path: str, w_mm: float, h_mm: float, bleed_mm: float, crop_marks: bool) -> None:
-    """Write TrimBox/BleedBox, normalize near-black to 100% K, and preserve PDF 1.3."""
+def build_gs_command(gs: str, icc: str, rgb_pdf: str, output_pdf: str) -> list[str]:
+    """Build Ghostscript PDF/X-1a command with SAFER read access for the ICC profile directory."""
+    icc_dir = os.path.dirname(os.path.abspath(icc))
+    return [
+        gs,
+        "-dSAFER",
+        f"--permit-file-read={icc_dir}/",
+        "-dBATCH",
+        "-dNOPAUSE",
+        "-dPDFX=true",
+        "-dPDFACompatibilityPolicy=1",
+        "-dCompatibilityLevel=1.3",
+        "-dOverrideICC=true",
+        "-sDEVICE=pdfwrite",
+        "-sColorConversionStrategy=CMYK",
+        "-dProcessColorModel=/DeviceCMYK",
+        f"-sOutputICCProfile={icc}",
+        f"-sOutputFile={output_pdf}",
+        rgb_pdf,
+    ]
+
+
+def finalize_cmyk_pdf(
+    pdf_path: str,
+    w_mm: float,
+    h_mm: float,
+    bleed_mm: float,
+    crop_marks: bool,
+    icc_path: str | None = None,
+) -> None:
+    """Write TrimBox/BleedBox, embed PDF/X-1a OutputIntents if missing, normalize black to 100% K, and keep PDF 1.3."""
     margin_mm = (bleed_mm + 7.5) if crop_marks else bleed_mm
     trim_x0 = margin_mm * PT_PER_MM
     trim_y0 = margin_mm * PT_PER_MM
@@ -216,6 +249,25 @@ def finalize_cmyk_pdf(pdf_path: str, w_mm: float, h_mm: float, bleed_mm: float, 
                     fixed = _normalize_cmyk_stream(raw)
                     if fixed != raw:
                         s.write(fixed)
+
+        if icc_path and os.path.exists(icc_path) and (
+            "/OutputIntents" not in pdf.Root or len(pdf.Root["/OutputIntents"]) == 0
+        ):
+            with open(icc_path, "rb") as icc_f:
+                icc_bytes = icc_f.read()
+            icc_name = os.path.splitext(os.path.basename(icc_path))[0]
+            icc_stream = pdf.make_stream(icc_bytes)
+            icc_stream["/N"] = 4
+            icc_stream["/Alternate"] = pikepdf.Name("/DeviceCMYK")
+            intent = pikepdf.Dictionary({
+                "/Type": pikepdf.Name("/OutputIntent"),
+                "/S": pikepdf.Name("/GTS_PDFX"),
+                "/OutputConditionIdentifier": pikepdf.String(icc_name),
+                "/Info": pikepdf.String(icc_name),
+                "/DestOutputProfile": icc_stream,
+            })
+            pdf.Root["/OutputIntents"] = pikepdf.Array([pdf.make_indirect(intent)])
+
         pdf.save(pdf_path, min_version="1.3", object_stream_mode=pikepdf.ObjectStreamMode.disable)
 
 
@@ -245,9 +297,12 @@ def preflight_check(pdf_path: str) -> None:
                 cs_str = str(cs_val)
                 if "DeviceRGB" in cs_str or "CalRGB" in cs_str:
                     issues.append(f"Page {idx}: RGB color space {cs_name} ({cs_str})")
-            raw_stream = b"".join(
-                s.read_bytes() for s in (page.Contents if isinstance(page.Contents, pikepdf.Array) else [page.Contents])
-            )
+            contents = page.get("/Contents")
+            if contents is None:
+                raw_stream = b""
+            else:
+                streams = contents if isinstance(contents, pikepdf.Array) else [contents]
+                raw_stream = b"".join(s.read_bytes() for s in streams)
             if b"DeviceRGB" in raw_stream or b" rg\n" in raw_stream or b" RG\n" in raw_stream:
                 issues.append(f"Page {idx}: DeviceRGB operator found in content stream")
             # Lightweight vector TAC (>320%) and hairline (<0.25pt) warnings
@@ -310,26 +365,8 @@ def main() -> None:
 
     try:
         svg_to_rgb_pdf(args.input_svg, rgb_pdf, w_mm, h_mm)
-        subprocess.run(
-            [
-                gs,
-                "-dSAFER",
-                "-dBATCH",
-                "-dNOPAUSE",
-                "-dPDFX=true",
-                "-dPDFACompatibilityPolicy=1",
-                "-dCompatibilityLevel=1.3",
-                "-dOverrideICC=true",
-                "-sDEVICE=pdfwrite",
-                "-sColorConversionStrategy=CMYK",
-                "-dProcessColorModel=/DeviceCMYK",
-                f"-sOutputICCProfile={icc}",
-                f"-sOutputFile={args.output_pdf}",
-                rgb_pdf,
-            ],
-            check=True,
-        )
-        finalize_cmyk_pdf(args.output_pdf, w_mm, h_mm, args.bleed_mm, args.crop_marks)
+        subprocess.run(build_gs_command(gs, icc, rgb_pdf, args.output_pdf), check=True)
+        finalize_cmyk_pdf(args.output_pdf, w_mm, h_mm, args.bleed_mm, args.crop_marks, icc_path=icc)
         preflight_check(args.output_pdf)
         print(f"Exported CMYK PDF/X-1a: {args.output_pdf} (ICC: {os.path.basename(icc)})")
     finally:

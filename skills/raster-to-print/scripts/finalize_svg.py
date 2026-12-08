@@ -187,8 +187,10 @@ def build_crop_marks(trim_w: float, trim_h: float, bleed_px: float, px_per_mm: f
     )
 
 
-def add_bleed_and_marks(input_svg: str, output_svg: str, bleed_mm: float, crop_marks: bool, dpi: float) -> None:
-    """Expand canvas for bleed, extend full-canvas background rects, and add optional crop marks."""
+def add_bleed_and_marks(
+    input_svg: str, output_svg: str, bleed_mm: float, crop_marks: bool, dpi: float
+) -> tuple[float, float]:
+    """Expand canvas for bleed, extend full-canvas background rects, and return pre-bleed trim (vw, vh)."""
     with open(input_svg, encoding="utf-8") as f:
         svg = f.read()
 
@@ -245,9 +247,15 @@ def add_bleed_and_marks(input_svg: str, output_svg: str, bleed_mm: float, crop_m
     with open(output_svg, "w", encoding="utf-8") as f:
         f.write(svg)
     print(f"[Bleed] {output_svg} | Trim: {trim_w_mm:.2f}x{trim_h_mm:.2f}mm | Bleed: {bleed_mm:.1f}mm")
+    return vw, vh
 
 
-def render_preview(svg_path: str, stem: str, max_tile_px: int) -> None:
+def render_preview(
+    svg_path: str,
+    stem: str,
+    max_tile_px: int,
+    trim_size: tuple[float, float] | None = None,
+) -> None:
     """Render SVG via resvg-py scaled for full tile clarity, slice adaptive 2D tiles, and verify QR."""
     with open(svg_path, encoding="utf-8") as f:
         svg_str = f.read()
@@ -256,7 +264,9 @@ def render_preview(svg_path: str, stem: str, max_tile_px: int) -> None:
     if vb_m:
         parts = [float(v) for v in vb_m.group(1).split()]
         vw, vh = parts[2], parts[3]
-        cols, rows = inspect_image.compute_tile_grid(vw, vh)
+        # Compute tile grid from pre-bleed trim size so bleed/crop margins never trigger an extra column/row split
+        grid_w, grid_h = trim_size if trim_size else (vw, vh)
+        cols, rows = inspect_image.compute_tile_grid(grid_w, grid_h)
         # Scale render canvas so every tile has ~max_tile_px on its long edge (capped at 6144 px)
         target_w = min(6144, max(max_tile_px, cols * max_tile_px))
         target_h = int(round(target_w * vh / vw))
@@ -320,16 +330,10 @@ def main() -> None:
     for warn in check_traced_text_overlaps(raw_svg):
         print(warn)
 
-    # 2. Outline all <text> elements
-    candidates = [] if (args.cjk_font and args.latin_font) else outline_svg_text.collect_font_files()
-    cjk_reg = args.cjk_font or outline_svg_text.find_system_font(candidates, outline_svg_text.PREFERRED_CJK_PATTERNS, require_cjk=True)
-    cjk_bold = args.cjk_font or outline_svg_text.find_system_font(candidates, outline_svg_text.PREFERRED_CJK_BOLD_PATTERNS, require_cjk=True) or cjk_reg
-    if not cjk_reg:
-        cjk_reg, cjk_bold = outline_svg_text.ensure_cached_noto_cjk()
-    latin_reg = args.latin_font or outline_svg_text.find_system_font(candidates, outline_svg_text.PREFERRED_LATIN_PATTERNS) or cjk_reg
-    latin_bold = args.latin_font or outline_svg_text.find_system_font(candidates, outline_svg_text.PREFERRED_LATIN_BOLD_PATTERNS) or latin_reg
-    if not cjk_reg:
-        raise SystemExit("No CJK font found. Install fonts-noto-cjk or pass --cjk-font.")
+    # 2. Outline all <text> elements (multi-script CJK coverage aware)
+    cjk_reg, cjk_bold, latin_reg, latin_bold = outline_svg_text.resolve_fonts_for_svg(
+        raw_svg, args.cjk_font, args.latin_font
+    )
 
     outline_svg_text.outline_svg(args.input_svg, outlined_svg, cjk_reg, cjk_bold, latin_reg, latin_bold)
     with open(outlined_svg, encoding="utf-8") as f:
@@ -338,11 +342,11 @@ def main() -> None:
         raise SystemExit(f"[Outline FAIL] {remaining} <text> element(s) remain in {outlined_svg}")
     print(f"[Outline PASS] 0 <text> elements remain in {outlined_svg}")
 
-    # 3. Add bleed & corner crop marks
-    add_bleed_and_marks(outlined_svg, bleed_svg, args.bleed_mm, args.crop_marks, args.dpi)
+    # 3. Add bleed & corner crop marks (returns pre-bleed trim dimensions)
+    trim_vw, trim_vh = add_bleed_and_marks(outlined_svg, bleed_svg, args.bleed_mm, args.crop_marks, args.dpi)
 
-    # 4. Render full preview + adaptive 2D whitespace-aligned tiles and verify QR codes
-    render_preview(bleed_svg, stem, args.tile_px)
+    # 4. Render full preview + adaptive 2D whitespace-aligned tiles (using trim size for grid) and verify QR
+    render_preview(bleed_svg, stem, args.tile_px, trim_size=(trim_vw, trim_vh))
 
 
 if __name__ == "__main__":
