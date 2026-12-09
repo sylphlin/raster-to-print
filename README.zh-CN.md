@@ -97,8 +97,8 @@ flowchart TD
         INS["尺寸检查、OpenCV QR 解码与自适应 2D 切片<br/>(沿留白缝隙切出 1536 px 高清图块，支持竖/横/大方图)"]:::stage1Style
     end
 
-    subgraph S2["阶段 2：品牌 Logo 与 QR 矢量描绘 (trace_region.py)"]
-        LOGO["公司 Logo 与多色图标<br/>(自动 2x/4x 超采样 + VTracer + 保真度把关)"]:::stage2Style
+    subgraph S2["阶段 2：Trace-First 前景与 QR 矢量提取 (trace_region.py)"]
+        LOGO["Logo、图标、标题与清晰文字 (stroke >= 2.8px)<br/>(渐变去背 + 自动 2x/4x 超采样 + VTracer + 保真度把关)"]:::stage2Style
         QR["QR Code 黑白方块<br/>(90 度锐利直角多边形)"]:::stage2Style
     end
 
@@ -130,11 +130,11 @@ flowchart TD
 ### 我们面临了哪些真实挑战？如何解决？
 
 1. **长海报或超大展板直接看会糊，硬切又容易把字切一半**
-   - *解法*：`inspect_image.py` 与 `finalize_svg.py` 依 Gemini 4 单张 `1,120 tokens` 预算，按**出血前裁切尺寸**搭配 `1.25×` 短边保护算出 2D 网格（`1×N` / `M×1` / `N×N`，每块 `1536 px`），在预计切线 `±12%` 范围内校验留白缝隙能量（无干净留白时拒绝切分短轴），并附带 `8%` 重叠缓冲。
-2. **品牌 Logo 不能用系统字体硬拼，小图描图又容易笔画膨胀或露白缝**
-   - *解法*：严禁用 `<text>` 模拟 Logo，`trace_region.py` 结合 RGBA 50% 抗锯齿切分、小图自动 `2×`/`4×` 超采样与 `vtracer` 堆叠样条消除白缝；描图后通过 `resvg-py` 回渲染校验数学保真度（`IoU`、`AreaRatio`、`MAE`）并自动校准笔画粗细，异常时输出三栏差异热图；QR Code 采用 90° 锐利多边形原样还原并验证扫描。
-3. **精简版 Linux 容器缺少中日韩字体，容易误抓符号字体或粗细错乱**
-   - *解法*：`outline_svg_text.py` 采用跨平台 `fonttools` + `uharfbuzz`，自动排除符号／Emoji 字体（如 `Symbola`），按 SVG 实际语系（简中／繁中／日文／韩文）校验实际文字 `cmap` 覆盖率（`>= 90%`）并区分 Regular／Bold；若本机缺失，自动下载对应语系的开源思源黑体（Noto Sans CJK `sc`/`tc`/`jp`/`kr`）缓存至 `~/.cache/raster-to-print/fonts/`。
+   - *解法*：`inspect_image.py` 与 `finalize_svg.py` 保持 `<= 1800 px` 小图单张不切，大图按**出血前裁切尺寸**搭配 `1.25×` 短边保护算出 2D 网格（`1×N` / `M×1` / `N×N`，每块 `1536 px`），在预计切线 `±12%` 范围内校验留白缝隙能量（无干净留白时拒绝切分短轴），并附带 `8%` 重叠缓冲。
+2. **换字体易破坏品牌识别与字距行距，直接描渐变又会色阶断层**
+   - *解法*：采用**光学三分法／Trace-First 策略**——平滑渐变背景保留原生 SVG（零断层且支持 `3 mm` 出血），而**所有清晰前景元素（Logo、图标、主副标题与笔画 `>= 2.8 px` 的清晰正文）默认直接走 `trace_region.py` 描绘**。支持纯色／2D 平面渐变自动去背、RGBA 50% 抗锯齿切分、`2×`/`4×` 超采样、`vtracer` 堆叠样条、子像素笔画宽度检测（`< 2.8 px` 告警）以及 `resvg-py` 保真度校验（`IoU`/`AreaRatio`/`MAE`）与自动校准；QR Code 采用 90° 锐利多边形并验证扫描。
+3. **极小字与 AI 模糊字回退：跨平台多语系 CJK 与品牌字体对齐**
+   - *解法*：仅在 `stroke < 2.8 px` 或原图模糊／含 AI 伪字时回退至 `outline_svg_text.py`（`fonttools` + `uharfbuzz`）。支持 `--font-dir` 品牌字体目录、Sans／Serif（自动缓存 `Noto Sans CJK` / `Noto Serif CJK`）、4 档字重（`300`/`400`/`500`/`700`）与 `textLength` 行宽自动校准，并排除符号字体、按实际文字校验简繁日韩 `cmap` 覆盖率（`>= 90%`）。
 4. **描图框切太宽误吃旁边文字导致重影，以及全页排版偏移难察觉**
    - *解法*：`finalize_svg.py` 内建描图群组与文字外框的碰撞检测，并支持 `--source-image` 双层视觉差异比对（Tier 1 严格校验 Logo/QR 区域保真度，Tier 2 柔化网格校验全页结构布局并生成 `<stem>_diff.png` 红色差异热图），与 2D 高清切片和 QR 验证一并作为导出 PDF 前的把关环节。
 5. **SVG 无 CMYK、黑字变四色黑、Linux Ghostscript 权限与出差误选地区标准**

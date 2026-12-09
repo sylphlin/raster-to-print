@@ -97,8 +97,8 @@ flowchart TD
         INS["Resolution Check, OpenCV QR Decode & Adaptive 2D Tiles<br/>(Whitespace-Aligned 1536 px Tiles for Tall / Wide / Square)"]:::stage1Style
     end
 
-    subgraph S2["Stage 2: Vector Logo & QR Tracing (trace_region.py)"]
-        LOGO["Brand Logos & Multi-Color Icons<br/>(Auto 2x/4x Supersampling + VTracer + Fidelity Gate)"]:::stage2Style
+    subgraph S2["Stage 2: Trace-First Foreground & QR Extraction (trace_region.py)"]
+        LOGO["Logos, Icons, Headlines & Crisp Text (stroke >= 2.8px)<br/>(Gradient Removal + 2x/4x Supersampling + VTracer + Fidelity Gate)"]:::stage2Style
         QR["QR Code Modules<br/>(90-Degree Sharp Polygons)"]:::stage2Style
     end
 
@@ -130,16 +130,16 @@ flowchart TD
 ### Real-World Challenges & How We Solved Them
 
 1. **Tall Posters & Large Boards Become Blurry Thumbnails in Vision Models**
-   - *Challenge*: Gemini 4 allocates a fixed `1,120`-token default budget per image. Feeding a tall `2:5` poster or an `8000×8000` board in one shot shrinks small text until errors become invisible; naive cuts or bleed-margin expansion slice centered headlines in half.
-   - *Solution*: `inspect_image.py` and `finalize_svg.py` compute the adaptive 2D grid (`1×N`, `M×1`, or `N×N`, `1536 px` per tile) from pre-bleed trim dimensions with `1.25×` short-axis protection, validate whitespace gutter energy within `±12%` (refusing to split an axis with no clean gutter), and add an `8%` overlap buffer.
+   - *Challenge*: Gemini 4 allocates a fixed `1,120`-token default budget per image. Feeding a tall `2:5` poster or an `8000×8000` board in one shot shrinks small text until errors become invisible; naive cuts or bleed-margin expansion slice centered headlines or small wide badges in half.
+   - *Solution*: `inspect_image.py` and `finalize_svg.py` keep images `<= 1800 px` on both edges as a single `1×1` view, compute larger adaptive 2D grids (`1×N`, `M×1`, or `N×N`, `1536 px` per tile) from pre-bleed trim dimensions with `1.25×` short-axis protection, validate whitespace gutter energy within `±12%` (refusing to split an axis with no clean gutter), and add an `8%` overlap buffer.
 
-2. **Brand Logos Break with System Fonts, Bloat Thin Strokes, or Leave White Seams**
-   - *Challenge*: Recreating logos with `<text>` alters brand typography; standard edge tracing leaves thin white seams between adjacent colors or distorts thin wordmarks on small crops.
-   - *Solution*: Logos never use `<text>`. `trace_region.py` applies RGBA-aware 50% anti-aliasing thresholding, automatic `2×`/`4×` sub-pixel supersampling, and `vtracer` stacked spline clustering. It then renders the traced SVG back through `resvg-py` to verify pixel fidelity (`IoU`, `AreaRatio`, and `Color MAE`), auto-calibrates stroke weight once if needed, and outputs a 3-panel diff heatmap on failure. QR codes use sharp 90° polygons.
+2. **Font Substitution Breaks Brand Identity, While Tracing Gradients Causes Banding**
+   - *Challenge*: Replacing logos or display headlines with system fonts alters typography, kerning, and line height; tracing smooth gradients directly creates contour bands; thin wordmarks bloat under naive thresholds.
+   - *Solution*: `raster-to-print` uses an **Optical 3-Tier Trace-First Strategy**: smooth backgrounds and gradients stay native SVG `<rect>`/`<linearGradient>` (for banding-free `3 mm` bleed), while **all** crisp foreground logos, icons, headlines, and thick body text (`stroke >= 2.8 px`) are traced directly via `trace_region.py`. It combines flat/gradient-plane background removal, RGBA-aware 50% thresholding, `2×`/`4×` supersampling, `vtracer` stacked splines, sub-pixel `stroke_px` checks (`[Traceability WARN]` below `2.8 px`), and `resvg-py` fidelity verification (`IoU`, `AreaRatio`, `MAE`) with single-pass auto-calibration. QR codes use sharp 90° polygons.
 
-3. **Minimal Linux Containers Lack Multi-Script CJK Fonts (Causing Tofu Boxes or Wrong Weights)**
-   - *Challenge*: Body text must be outlined from real font files for print sharpness, but slim Linux containers often lack CJK fonts—or match symbol fonts (such as `Symbola`) or pick Bold for Regular text.
-   - *Solution*: `outline_svg_text.py` uses cross-platform `fonttools` + `uharfbuzz`, rejects symbol/emoji fonts, detects the SVG script (Simplified Chinese, Traditional Chinese, Japanese, or Korean), checks actual character `cmap` coverage (`>= 90%`), separates Regular from Bold weights, and caches the matching open-source Noto Sans CJK (`sc`/`tc`/`jp`/`kr`) in `~/.cache/raster-to-print/fonts/` when missing.
+3. **Micro-Text & Blurred AI Text Fallback Across Multi-Script CJK & Minimal Linux**
+   - *Challenge*: Ultra-thin text (`stroke < 2.8 px`) or blurred/AI-glitched micro-copy lacks enough pixels to trace cleanly and must fall back to font outlines; slim Linux containers often lack CJK fonts or mismatch script, style, and weights.
+   - *Solution*: `outline_svg_text.py` uses cross-platform `fonttools` + `uharfbuzz`, supports `--font-dir` brand font directories, Sans/Serif styles (with `Noto Sans CJK` / `Noto Serif CJK` auto-caching), 4 weights (`300`/`400`/`500`/`700`), and SVG `textLength` line-width calibration. It rejects symbol/emoji fonts, detects the SVG script (SC/TC/JA/KO), and verifies actual character `cmap` coverage (`>= 90%`).
 
 4. **Wide Trace Crops Cause Ghosted Text & Layout Shifts Go Unnoticed**
    - *Challenge*: If a traced icon box extends slightly into nearby copy, the same character gets traced and drawn again as outlined text; missing blocks or shifted logos are hard to spot in a compressed overview.
@@ -175,8 +175,8 @@ raster-to-print/
 │       ├── SKILL.md             # Agent Skill specification
 │       └── scripts/
 │           ├── inspect_image.py         # Resolution check, QR decode & adaptive 2D tiling
-│           ├── trace_region.py          # Auto-supersampled VTracer logo tracing, fidelity gate & QR paths
-│           ├── outline_svg_text.py      # Cross-platform text-to-path engine (FontTools + HarfBuzz)
+│           ├── trace_region.py          # Trace-first gradient removal, stroke-width gate, VTracer & QR paths
+│           ├── outline_svg_text.py      # Micro-text fallback engine (brand --font-dir, 4 weights, textLength)
 │           ├── finalize_svg.py          # One-pass overlap check, outline, bleed, 2-tier visual diff & QR gate
 │           └── export_cmyk_pdf.py       # Ghostscript CMYK PDF/X-1a export and pikepdf preflight
 ├── tests/

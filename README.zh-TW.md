@@ -97,8 +97,8 @@ flowchart TD
         INS["尺寸檢查、OpenCV QR 解碼與自適應 2D 切片<br/>(沿留白縫隙切出 1536 px 高解析圖塊，支援直/橫/大方圖)"]:::stage1Style
     end
 
-    subgraph S2["階段 2：品牌 Logo 與 QR 向量描繪 (trace_region.py)"]
-        LOGO["公司 Logo 與多色圖示<br/>(自動 2x/4x 超取樣 + VTracer + 保真度把關)"]:::stage2Style
+    subgraph S2["階段 2：Trace-First 前景與 QR 向量擷取 (trace_region.py)"]
+        LOGO["Logo、圖示、標題與清晰文字 (stroke >= 2.8px)<br/>(漸層去背 + 自動 2x/4x 超取樣 + VTracer + 保真度把關)"]:::stage2Style
         QR["QR Code 黑白方塊<br/>(90 度銳利直角多邊形)"]:::stage2Style
     end
 
@@ -130,16 +130,16 @@ flowchart TD
 ### 我們面臨了哪些真實挑戰？如何解決？
 
 1. **長海報或超大展板直接看會糊，硬切又容易把字切一半**
-   - *挑戰*：Gemini 4 對單張圖片預設有 `1,120 tokens` 上限，整張 `2:5` 長海報或 `8000×8000` 展板直接讀取會被縮成模糊縮圖；但若無腦均分硬切，或因加上出血與裁切線邊距跨過切分門檻，就會把置中標題從正中間劈開。
-   - *解法*：`inspect_image.py` 與 `finalize_svg.py` 改以**出血前裁切尺寸**搭配 `1.25×` 短邊保護計算 2D 網格（`1×N` / `M×1` / `N×N`，每塊對齊 `1536 px`），在預計切線 `±12%` 範圍內驗證留白溝槽能量（找不到乾淨留白時拒絕切分短軸），並加上 `8%` 雙向重疊緩衝。
+   - *挑戰*：Gemini 4 對單張圖片預設有 `1,120 tokens` 上限，整張 `2:5` 長海報或 `8000×8000` 展板直接讀取會被縮成模糊縮圖；但若無腦均分硬切，或因加上出血與裁切線邊距跨過切分門檻，就會把置中標題或小尺寸寬徽章從正中間劈開。
+   - *解法*：`inspect_image.py` 與 `finalize_svg.py` 讓寬高皆 `<= 1800 px` 的小圖維持單圖 `1×1` 不切割；大圖改以**出血前裁切尺寸**搭配 `1.25×` 短邊保護計算 2D 網格（`1×N` / `M×1` / `N×N`，每塊對齊 `1536 px`），在預計切線 `±12%` 範圍內驗證留白溝槽能量（找不到乾淨留白時拒絕切分短軸），並加上 `8%` 雙向重疊緩衝。
 
-2. **品牌 Logo 絕不能用系統字體硬拼，小圖描圖又容易筆畫膨脹或露白縫**
-   - *挑戰*：用 `<text>` 模擬公司 Logo 一定會有字形誤差；傳統描圖除了容易在色塊交界留白縫，小尺寸 Logo 與細字標也常因抗鋸齒邊緣導致筆畫變粗或失真。
-   - *解法*：明訂 Logo 嚴禁用字體模擬。`trace_region.py` 採用支援 RGBA 的 50% 抗鋸齒自適應切分、小圖自動 `2×`/`4×` 次像素超取樣與 `vtracer` 堆疊樣條曲線消除白縫；描圖後以 `resvg-py` 回渲染並計算數學保真度（`IoU`、筆畫面積比 `AreaRatio`、色差 `MAE`），必要時自動執行一次閾值校正，失敗時輸出三欄式差異熱圖。QR Code 則採 90° 銳利直角多邊形原樣還原並實測掃描。
+2. **換字體會破壞品牌識別與字距行距，但直接描漸層又會出現色階斷層**
+   - *挑戰*：用系統字體重排 Logo 或大標題容易失去原本字形、字距與行距；但若把平滑漸層背景也丟進描圖，會碎成等高線色塊斷層；小尺寸細字描圖又容易筆畫膨脹或露白縫。
+   - *解法*：採用**光學三分法／Trace-First 策略**——平滑背景與漸層保留原生 SVG `<rect>`/`<linearGradient>`（零斷層且可延伸 `3 mm` 出血），而**所有清晰前景元素（Logo、圖示、主副標題與筆畫 `>= 2.8 px` 的清晰內文）皆預設直接走 `trace_region.py` 描繪**。內建純色與 2D 平面漸層自動去背、RGBA 50% 抗鋸齒自適應切分、自動 `2×`/`4×` 次像素超取樣、`vtracer` 堆疊樣條、子像素筆畫寬度檢測（`< 2.8 px` 觸發 `[Traceability WARN]`），以及 `resvg-py` 數學保真度驗證（`IoU`、`AreaRatio`、`MAE`）與單次自動校正。QR Code 採 90° 銳利多邊形並實測掃描。
 
-3. **精簡版 Linux 容器缺少中日韓字體，容易誤抓符號字體或粗細錯亂**
-   - *挑戰*：內文小字筆畫僅數像素，不能靠描圖、必須用真實字體排版後轉外框；但精簡 Linux 容器往往沒裝 CJK 字體，甚至誤抓符號字體（如 `Symbola`）或將細體誤配成粗體。
-   - *解法*：`outline_svg_text.py` 使用跨平台 `fonttools` + `uharfbuzz`，會自動排除符號／Emoji 字體、偵測 SVG 實際語系（簡中／繁中／日文／韓文）、驗證實際文字的 `cmap` 覆蓋率（`>= 90%`）並嚴格區分 Regular／Bold；若本機缺字型，自動下載對應語系的開源思源黑體（Noto Sans CJK `sc`/`tc`/`jp`/`kr`）快取至 `~/.cache/raster-to-print/fonts/`。
+3. **極小字與 AI 模糊字的最後防線：跨平台多語系 CJK 與品牌字體對齊**
+   - *挑戰*：筆畫過細（`stroke < 2.8 px`）或原圖模糊／含 AI 偽字的極小字無法直接描出銳利曲線，必須退回真實字體轉外框；但精簡 Linux 容器往往缺少中日韓字體，或出現字體風格、粗細與行寬偏差。
+   - *解法*：`outline_svg_text.py` 使用跨平台 `fonttools` + `uharfbuzz`，支援 `--font-dir` 優先載入使用者品牌字體夾、Sans／Serif 風格切換（自動快取開源 `Noto Sans CJK` / `Noto Serif CJK`）、4 段字重（`300`/`400`/`500`/`700`）與 SVG `textLength` 自動微調字距對齊原圖行寬；並自動排除符號／Emoji 字體、依實際文字辨識語系（簡中／繁中／日文／韓文）與驗證 `cmap` 覆蓋率（`>= 90%`）。
 
 4. **圖示描圖框切太寬導致重影，以及單靠肉眼難以及時抓出排版偏移**
    - *挑戰*：若局部圖示描圖時裁切範圍碰到鄰近文字，該字會同時存在描圖層與文字外框層而印出重影；而全頁漏圖或局部偏移在縮圖預覽下也不易察覺。
@@ -175,8 +175,8 @@ raster-to-print/
 │       ├── SKILL.md             # Agent Skill 規範檔
 │       └── scripts/
 │           ├── inspect_image.py         # 原圖解析度檢查、QR 解碼與自適應 2D 切片
-│           ├── trace_region.py          # 自動超取樣 VTracer Logo 描圖、保真度把關與銳利 QR 擷取
-│           ├── outline_svg_text.py      # 跨平台文字轉外框引擎 (FontTools + HarfBuzz)
+│           ├── trace_region.py          # Trace-First 漸層去背、筆畫寬度檢測、VTracer 與 QR 擷取
+│           ├── outline_svg_text.py      # 極小字備援轉外框引擎 (--font-dir、4 段字重、textLength)
 │           ├── finalize_svg.py          # 一站式碰撞檢查、轉外框、出血、雙層視覺比對與 QR 把關
 │           └── export_cmyk_pdf.py       # Ghostscript CMYK PDF/X-1a 轉檔與 Preflight 檢查
 ├── tests/
