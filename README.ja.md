@@ -1,5 +1,7 @@
 # Raster to Print (`raster-to-print`)
 
+> 高解像度ラスター画像のポスター・チラシ・インフォグラフィック（`PNG` / `JPG`）を、Adobe Illustrator で編集可能な 100% アウトライン済みベクター SVG と商業印刷対応 CMYK PDF/X-1a へ自動変換します。
+
 [![GitHub license](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/sylphlin/raster-to-print/blob/main/LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-brightgreen.svg)](https://www.python.org/)
 [![VTracer](https://img.shields.io/badge/VTracer-Spline%20Tracing-orange.svg)](https://github.com/visioncortex/vtracer)
@@ -9,76 +11,117 @@
 
 [English (en)](README.md) | [繁體中文 (zh-TW)](README.zh-TW.md) | [简体中文 (zh-CN)](README.zh-CN.md) | [日本語 (ja)](README.ja.md) | [한국어 (ko)](README.ko.md)
 
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="assets/overview.png" alt="PNG ラスター画像からアウトライン済みベクター SVG・CMYK 印刷データへの変換比較" />
+      <br />
+      <sub><b>出力概要</b>：純ベクターパス、3 mm 塗り足し、コーナートンボ、CMYK</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="assets/before-after.png" alt="拡大 Before / After 比較：文字アウトライン、マルチカラーロゴ、QR コード" />
+      <br />
+      <sub><b>拡大比較</b>：シャープな文字、白フチのないロゴ、90° 鮮明な QR コード</sub>
+    </td>
+  </tr>
+</table>
+
 ---
 
-## なぜこの Skill が必要か？
+## なぜ `raster-to-print` が必要か？
 
-### 解決したい課題
+画像生成 AI や元データ（`.ai` / `.psd`）を紛失した場合、手元にはフラットなラスター画像（`PNG` / `JPG`）しか残りません。そのまま商業印刷へ入稿したり一般的な自動トレースにかけると、次のトラブルが発生しがちです。
 
-画像生成 AI を使えばポスターやチラシ、インフォグラフィックを数秒で作れますが、出力されるのはフラットなラスター画像（`PNG` / `JPG`）のみで、**編集可能な元デザインデータ（`.ai` / `.psd`）が存在しません**——これが本 Skill を開発した原点です（元データを紛失した一般画像でも同様です）。そのまま商業印刷へ入稿しようとすると、次の問題が起きがちです。
+| そのまま入稿／一般トレースの潜在リスク | `raster-to-print` での解決策 |
+| :--- | :--- |
+| **フォント欠落でレイアウト崩れ、または小文字が潰れる** | Trace-First 戦略を採用（見出しや `>= 2.8 px` の鮮明な文字は直接トレースして元の字形を保持）。極小文字のみ多言語 CJK／`--font-dir` ブランドフォントへフォールバックし、**100% アウトライン化**（`<text>` 要素ゼロ） |
+| **企業ロゴの比率が歪む、隣り合う色の間に白い隙間が出る** | 自動背景除去（単色／グラデーション）＋`2×/4×` スーパーサンプリング＋`vtracer` スタック曲線で隙間を解消し、`resvg-py` で忠実度を自動検証 |
+| **QR コードの角が丸まり、印刷後に読み取れない** | 独立して **90° シャープな矩形ポリゴン** で再構築し、出力前に OpenCV で読み取り検証を自動実行 |
+| **塗り足し不足で断裁後に白フチが出る・実寸とトンボが欠落** | 300 DPI の物理 `mm` 寸法を設定し、上下左右の塗り足し（デフォルト `3 mm`）と独立レイヤーのコーナートンボを自動付与 |
+| **RGB 入稿で差し戻し、黒文字が 4 色掛け合わせで滲む** | `DeviceCMYK` の **PDF/X-1a**（アジア `JapanColor`／欧州 `FOGRA39`／北米 `GRACoL` 対応）を出力し、黒文字・QR を単色 **純黒 `100% K`** へ正規化して `pikepdf` プリフライトを実施 |
+| **二重描画・ズレの見落とし、全面写真を無理にベクター化して破綻** | アウトライン前にトレース領域と文字の重なりを検出し、2 段階の視覚差分ヒートマップで検証。全面写真は自動ブロックし、部分写真には絶対に自動トレースを実行しません |
 
-- **一般的な自動トレースでは細部が崩れる**：小さな文字が潰れ、企業ロゴの形が歪み、QR コードが読み取れなくなります。
-- **入稿トラブルが起きやすい**：フォント欠落による文字化け、塗り足し不足による白フチ、黒文字が 4 色掛け合わせになって滲む問題が発生します。
-
-### `raster-to-print` の解決アプローチ
-
-Antigravity で高解像度画像を `@ファイル` で渡すだけで、**Linux / macOS の両環境**でそのまま使える**2種類の印刷用データ**を生成します。
-
-1. **Illustrator で編集できるベクター SVG**（`<name>_print_bleed.svg`）：全文字アウトライン化済み、企業ロゴと QR コードを忠実に再現、塗り足しとトンボ付き。
-2. **そのまま入稿できる印刷用 CMYK PDF**（`<name>_print_cmyk.pdf`）：地域の印刷カラー規格を適用し、入稿前チェックも自動実行。
+**Linux** と **macOS** の両環境で、1 コマンドから 2 種類の入稿グレード成果物を生成します。
+1. **`<name>_print_bleed.svg`**：Adobe Illustrator で微調整できる 100% アウトライン済み純ベクター SVG。
+2. **`<name>_print_cmyk.pdf`**：そのまま印刷所へ入稿できる商業印刷規格 CMYK PDF/X-1a。
 
 ---
 
 ## クイックスタート
 
-### 1. インストール
+### 1. Antigravity Plugin のインストール
 
 ```bash
 agy plugin install https://github.com/sylphlin/raster-to-print
 ```
 
-### 2. Antigravity での使い方
+> [!NOTE]
+> **前提環境**：Python 3.10+ と [uv](https://docs.astral.sh/uv/)（必要な Python パッケージを自動ロードするため、手動の `pip install` や Rust は不要）。CMYK PDF/X-1a 出力時のみ Ghostscript と ICC プロファイルが必要です。
+> - **macOS**：`brew install ghostscript`
+> - **Linux (Debian/Ubuntu)**：`sudo apt-get install -y ghostscript icc-profiles`
+> - **ブラウザ（任意）**：Chrome / Chromium 不在時は `resvg-py`（プレビュー）と `cairosvg`（PDF）へ自動フォールバックします。
+
+### 2. Antigravity で実行
 
 > [!IMPORTANT]
-> **画像は必ず `@ファイル`（例：`@poster_highres.png`）またはローカルファイルパスで指定してください。** チャット欄へ直接画像をドラッグ＆ドロップ／貼り付けすると、自動的に低解像度へ圧縮され、小さな文字や QR コードが読み取れなくなります。
+> **画像は必ず `@ファイル`（例：`@poster_highres.png`）またはローカルファイルパスで指定してください。** チャット欄へ直接画像をドラッグ＆ドロップ／貼り付けすると自動圧縮され、小さな文字や QR コードが読み取れなくなります。
 
-`/raster-to-print @poster_highres.png` を実行するだけで、文字のアウトライン化、ロゴ／QR トレース、写真ガード、`3 mm` 塗り足し＋トンボ、視覚／QR 検証、CMYK PDF 出力まで自動で完了します。
+```text
+/raster-to-print @poster_highres.png
+```
 
 ### カスタマイズ可能な設定
 
 | 項目 | デフォルト値 | 対応オプション |
 | :--- | :--- | :--- |
 | **出力形式** | `SVG + PDF` | `SVG + PDF`、`SVG`、`PDF` |
-| **塗り足し（Bleed）** | 上下左右 **`3 mm`** | 任意の mm 値（`0mm`、`3mm`、`5mm`、`10mm` 等） |
-| **コーナートンボ** | `on`（`layer-crop-marks` レイヤー） | `on`、`off` |
+| **塗り足し（Bleed）** | 上下左右 `3 mm` | 任意の mm 値（`0mm`、`3mm`、`5mm`、`10mm` 等） |
+| **コーナートンボ** | `on`（`layer-crop-marks` レイヤー、塗り足し外側） | `on`、`off` |
 | **地域 / ICC 規格** | `auto`（ロケール優先：アジア `JapanColor`、欧州 `FOGRA39`、北米 `GRACoL`） | `auto`、`asia`、`eu`、`na`、または `.icc` パス指定 |
 
 ### 利用シナリオ
 
-- **ワンライン高速変換（デフォルト設定）**：
+- **ワンライン高速変換（すべてデフォルト）**：
   ```text
   /raster-to-print @poster_highres.png
   ```
-- **出力パラメータを明示指定**：
+- **アジア印刷規格（`JapanColor`）を明示指定**：
   ```text
-  /raster-to-print 元画像: @poster_highres.png, 塗り足し: 3mm, 出力: SVG + PDF
+  /raster-to-print 元画像: @poster_highres.png, 地域: asia, 塗り足し: 3mm, 出力: SVG + PDF
   ```
 - **印刷用 SVG のみ出力（Illustrator 編集用）**：
   ```text
   /raster-to-print 元画像: @poster_highres.png, 出力: SVG
   ```
-- **大型バナー（カスタム塗り足し・トンボなし）**：
+- **大型ロールアップバナー（10 mm 塗り足し・トンボなし）**：
   ```text
-  /raster-to-print 元画像: @rollup_banner.png, 塗り足し: 10mm, トンボ: なし
+  /raster-to-print 元画像: @rollup_banner.png, 地域: asia, 塗り足し: 10mm, トンボ: なし
   ```
 - **欧州印刷規格（`Coated FOGRA39`）**：
   ```text
   /raster-to-print 元画像: @poster_highres.png, ICC: CoatedFOGRA39
   ```
 
+> [!TIP]
+> OS の言語設定が英語（`en_US`）でも日本・台湾・アジアの印刷所へ入稿する場合は、`地域: asia` または `ICC: JapanColor` を明示指定してアジア規格へ固定することをおすすめします。
+
 ---
 
-## 技術アーキテクチャと実戦での課題解決
+## 対応素材とガードルール
+
+| 素材タイプ | 対応状況 | 動作仕様 |
+| :--- | :--- | :--- |
+| AI 生成ポスター、チラシ、インフォグラフィック、1 ページ資料、縦長バナー（例：`2:5`） | ✅ 最適 | Trace-First ベクター化・塗り足し／トンボ付与・CMYK PDF/X-1a 出力をフル実行 |
+| `.ai` / `.psd` 元データを紛失した高解像度完成画像 | ✅ 対応 | レイヤー分けされた編集用 SVG と入稿用 PDF を再構築 |
+| 人物写真や商品写真を一部含む混合レイアウト | ⚠️ 事前確認 | 写真領域には自動トレースを実行せず、高解像度切り抜き埋め込みかプレースホルダー配置かを確認 |
+| 全面実写写真、水彩／油絵／粒状タッチのイラスト、フォトリアル 3D レンダリング | ❌ 自動ブロック | ベクター化に不向きなため処理を停止し、高解像度 CMYK ラスター入稿を案内 |
+| 低解像度画像またはチャット圧縮されたサムネイル | ❌ 自動ブロック | 処理を停止し、`@ファイル` または高解像度ローカルパスの指定を案内 |
+
+*(補足：極細文字 `stroke < 2.8 px` や元画像が滲んでいる文字はフォントアウトラインへ自動フォールバックします。特殊な商用フォントを使っている場合は `--font-dir` でフォントディレクトリを指定するか、出力された SVG を Illustrator で微調整してください。)*
+
+---
+
+## 処理フロー
 
 ```mermaid
 flowchart TD
@@ -127,27 +170,36 @@ flowchart TD
     CMYK --> OUT_PDF
 ```
 
-### 直面した課題と解決策
+---
 
-1. **縦長ポスターや大判画像はそのままでは細部が潰れ、単純分割では文字が切れる**
-   - *解決策*：`<= 1800 px` の小型バナーは分割せず `1×1` を維持し、大判画像は裁ち落とし前の仕上がり寸法と `1.25×` 短辺保護で `1536 px` 単位の 2D グリッドを計算します。`±12%` の範囲で余白溝エネルギーを検証し（明確な余白がない場合は短辺分割を回避）、`8%` オーバーラップ付きで分割します。
-2. **フォント置換によるブランド崩れと、グラデーション直接トレースのバンディング問題**
-   - *解決策*：**光学 3 層・Trace-First 戦略**を採用。滑らかな背景・グラデーションはネイティブ SVG として保持（3 mm 塗り足し対応・階調段差ゼロ）し、ロゴ・アイコン・見出し・鮮明なテキスト（`stroke >= 2.8 px`）はすべて `trace_region.py` で直接トレースします。平面グラデ除去、50% 閾値、自動 `2×`/`4×` スーパーサンプリング、線幅検査（`< 2.8 px` で警告）、`resvg-py` 忠実度検証（`IoU`・面積比・色差）と自動補正を実施。QR は 90° シャープポリゴンで保持します。
-3. **極小文字・AI 滲み文字のフォールバック（多言語 CJK とブランドフォント対応）**
-   - *解決策*：`stroke < 2.8 px` や滲んだ極小文字のみ `outline_svg_text.py`（`fonttools` + `uharfbuzz`）へフォールバック。`--font-dir` によるブランドフォント優先、Sans／Serif（`Noto Sans/Serif CJK` 自動キャッシュ）、4 ウェイト（`300`/`400`/`500`/`700`）、`textLength` 行幅補正に対応し、記号フォント除外と実文字 `cmap` カバー率（`>= 90%`）を検証します。
-4. **トレース範囲の干渉による二重描画や全体レイアウトずれの見落とし**
-   - *解決策*：`finalize_svg.py` がトレース領域と `<text>` の重なりをピクセル単位で検出し、`--source-image` 指定時には 2 段階視覚差分検証（Tier 1: ロゴ／QR 厳密比較、Tier 2: ページ全体構造比較＋3 パネル赤色差分ヒートマップ `<stem>_diff.png`）と 2D タイル／QR 検証を通過してから PDF 出力へ進みます。
-5. **SVG には CMYK がなく、黒文字の 4 色掛け合わせや Linux Ghostscript の権限エラー・地域誤判定が起きる**
-   - *解決策*：Debian `colord` ICC プロファイル検出と Ghostscript 10.08+ 向け `--permit-file-read` に対応し、PDF/X-1a（PDF 1.3）へ変換してリッチブラックを純黒 `100% K` へ正規化します。`pikepdf` で `TrimBox`/`BleedBox` と不足時の `/GTS_PDFX` `/OutputIntents` を埋め込み、Java 不要のプリフライトを実施。地域自動判定はタイムゾーンより OS ロケールを優先します。
-6. **Chrome がないサーバー環境と写真コンテンツへの対応**
-   - *解決策*：プレビューは `resvg-py`、PDF は `cairosvg` フォールバックに対応。全面写真は即時ブロックし、部分写真を含む場合はトレースせずユーザーへ確認します。
+## プロジェクト構成
+
+```text
+raster-to-print/
+├── plugin.json                  # Antigravity Plugin マニフェスト
+├── assets/
+│   ├── logo.svg                 # Plugin ベクターアイコン
+│   ├── overview.png             # 出力概要プレビュー画像
+│   └── before-after.png         # 拡大 Before / After 比較画像
+├── rules/
+│   └── AGENTS.md                # クライアント実行ルール定義
+├── skills/
+│   └── raster-to-print/
+│       ├── SKILL.md             # Agent Skill 仕様書
+│       └── scripts/
+│           ├── inspect_image.py         # 解像度チェック・QR デコード・適応型 2D タイル分割
+│           ├── trace_region.py          # Trace-First グラデ除去・線幅検査・VTracer・QR 抽出
+│           ├── outline_svg_text.py      # 極小文字フォールバック変換 (--font-dir、4 ウェイト、textLength)
+│           ├── finalize_svg.py          # 衝突検査・アウトライン化・塗り足し・2 段階視覚差分・QR 検証
+│           └── export_cmyk_pdf.py       # Ghostscript CMYK PDF/X-1a 出力と pikepdf プリフライト
+├── tests/
+│   └── test_raster_to_print.py  # タイル分割・ロゴ忠実度・CJK フォント・CMYK PDF オフライン単体テスト
+├── LICENSE
+└── README*.md
+```
 
 ---
 
-## 前提条件とライセンス
+## ライセンス
 
-- **[uv](https://docs.astral.sh/uv/)**（依存パッケージを自動取得・Rust 不要）
-- **Google Chrome / Chromium** *（任意：不在時は `cairosvg` / `resvg-py` を使用）*
-- **Ghostscript + ICC Profiles** *（CMYK PDF/X-1a 出力時のみ）*：`sudo apt-get install -y ghostscript icc-profiles`（Linux）または `brew install ghostscript`（macOS）
-
-[MIT License](LICENSE)
+本プロジェクトは [MIT License](LICENSE) のもとで公開されています。

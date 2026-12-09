@@ -1,5 +1,7 @@
 # Raster to Print (`raster-to-print`)
 
+> 将高分辨率位图海报、宣传单与信息图（`PNG` / `JPG`），自动转为可进 Adobe Illustrator 微调的 100% 全转曲矢量 SVG 与印刷厂标准 CMYK PDF/X-1a。
+
 [![GitHub license](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/sylphlin/raster-to-print/blob/main/LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-brightgreen.svg)](https://www.python.org/)
 [![VTracer](https://img.shields.io/badge/VTracer-Spline%20Tracing-orange.svg)](https://github.com/visioncortex/vtracer)
@@ -9,23 +11,39 @@
 
 [English (en)](README.md) | [繁體中文 (zh-TW)](README.zh-TW.md) | [简体中文 (zh-CN)](README.zh-CN.md) | [日本語 (ja)](README.ja.md) | [한국어 (ko)](README.ko.md)
 
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="assets/overview.png" alt="PNG 位图转全转曲矢量 SVG 与 CMYK 印刷文件对比" />
+      <br />
+      <sub><b>输出总览</b>：纯矢量路径、3 mm 满版出血、四角裁切线与 CMYK</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="assets/before-after.png" alt="局部放大 Before / After 对比：文字轮廓、多色 Logo 与 QR Code" />
+      <br />
+      <sub><b>局部放大对比</b>：零毛边文字、无白缝 Logo、90° 锐利 QR Code</sub>
+    </td>
+  </tr>
+</table>
+
 ---
 
-## 为什么需要这个 Skill？
+## 为什么需要 `raster-to-print`？
 
-### 我们面临的问题
+AI 图像生成工具（或丢失 `.ai` / `.psd` 原始设计源文件时）手边往往只有一张平面位图（`PNG` / `JPG`）。直接送商业印刷或交给一般自动描图，常会踩到以下地雷：
 
-如今用 AI 几秒就能生成精美海报、宣传单与信息图，但 AI 输出的永远只有平面位图（`PNG` / `JPG`），**没有可编辑的原始矢量设计源文件（`.ai` / `.psd`）**——这正是启发本 Skill 的核心初衷（同样适用于丢失源文件、仅剩成品图的情况）。当你准备把这类图片真正送去商业印刷时，往往会遇到以下痛点：
+| 直接送印／一般描图的潜在问题 | `raster-to-print` 如何克服 |
+| :--- | :--- |
+| **印厂缺字体跑版、或描图后小字糊成色块** | 采用 Trace-First 策略（清晰标题与 `>= 2.8 px` 文字直接描绘保留原字形）；极细小字退回多语系 CJK／`--font-dir` 品牌字体并 **100% 转为矢量轮廓**（全转曲、零残留 `<text>`） |
+| **品牌 Logo 比例走样、相邻色块露白缝** | 自动去背（纯色／渐变）＋`2×/4×` 超采样＋`vtracer` 堆叠样条曲线，并以 `resvg-py` 自动验证还原保真度 |
+| **QR Code 边缘圆滑化，印出来扫不到** | 独立以 **90° 锐利直角多边形**重建，导出前自动通过 OpenCV 实测解码 |
+| **没留出血裁出白边、缺物理尺寸与裁切线** | 自动写入 300 DPI 物理 `mm` 尺寸、延伸四周满版出血（默认 `3 mm`）并加上独立图层四角裁切线 |
+| **RGB 文件被退件、黑字转成四色黑套印发虚** | 导出 `DeviceCMYK` **PDF/X-1a**（支持亚洲 `JapanColor`／欧洲 `FOGRA39`／北美 `GRACoL`），黑字与 QR 自动规范化为单色 **纯黑 `100% K`**，并通过 `pikepdf` 印前体检 |
+| **描图重影难察觉、写实照片硬转毁图** | 转曲前自动检查重叠、定稿执行双层视觉差异热图把关；纯写实照片主动阻挡、局部照片绝不自动描图 |
 
-- **一般自动描图会毁掉细节**：小字糊成一团、公司 Logo 比例走样、QR Code 无法扫描。
-- **印刷厂退件或印坏**：打开后缺字体跑版、没留满版出血裁出白边、黑色小字与 QR Code 被转成四色黑套印发虚。
-
-### `raster-to-print` 如何解决？
-
-只需在 Antigravity 中用 `@文件` 指定高分辨率原图，它就能自动产出**两份印刷级文件**（同时支持 **Linux** 与 **macOS**）：
-
-1. **可进 Illustrator 微调的纯矢量 SVG**（`<name>_print_bleed.svg`）：所有文字全转曲不缺字、公司 Logo 与原版 QR Code 精准还原，并自动补好满版出血与四角裁切线。
-2. **可直接交给印刷厂的印刷用 CMYK PDF**（`<name>_print_cmyk.pdf`）：自动套用对应地区的商业印刷色彩规范，并完成印前质量检查。
+在 **Linux** 与 **macOS** 上，一行指令即可产出两份印刷级交付文件：
+1. **`<name>_print_bleed.svg`**：可进 Adobe Illustrator 微调的 100% 全转曲纯矢量文件。
+2. **`<name>_print_cmyk.pdf`**：可直接交给印刷厂的商业印刷标准 CMYK PDF/X-1a。
 
 ---
 
@@ -37,19 +55,27 @@
 agy plugin install https://github.com/sylphlin/raster-to-print
 ```
 
-### 2. 在 Antigravity 中使用
+> [!NOTE]
+> **环境需求**：Python 3.10+ 与 [uv](https://docs.astral.sh/uv/)（按需自动加载所有 Python 依赖，无需手动 `pip install` 或安装 Rust）。仅在导出 CMYK PDF/X-1a 时需要安装 Ghostscript 与 ICC Profiles：
+> - **macOS**：`brew install ghostscript`
+> - **Linux (Debian/Ubuntu)**：`sudo apt-get install -y ghostscript icc-profiles`
+> - **浏览器（可选）**：无 Chrome / Chromium 时自动改用 `resvg-py` 预览与 `cairosvg` 转档。
+
+### 2. 在 Antigravity 中执行
 
 > [!IMPORTANT]
-> **请务必使用 `@文件`（例如 `@poster_highres.png`）或本地文件路径来指定图片。** 切勿直接将图片拖拽或粘贴到聊天窗口中，因为聊天平台会自动将大图压缩成低分辨率小图，导致小字与 QR Code 模糊无法识别。
+> **请务必使用 `@文件`（例如 `@poster_highres.png`）或本地文件路径指定原图。** 切勿直接将图片拖拽或粘贴到聊天窗口，以免平台自动压缩导致小字与 QR Code 模糊失真。
 
-直接输入 `/raster-to-print @poster_highres.png` 即可自动完成文字全转曲、Logo/QR 精准描绘、写实照片防护、3 mm 满版出血与裁切线、视觉与 QR 验证，并导出通过体检的 CMYK PDF。
+```text
+/raster-to-print @poster_highres.png
+```
 
-### 可调整参数与默认规格
+### 可调整参数
 
 | 项目 | 默认值 | 可支持选项 |
 | :--- | :--- | :--- |
 | **输出格式** | `SVG + PDF` | `SVG + PDF`、`SVG`、`PDF` |
-| **满版出血** | 四周各 **`3 mm`** | 任意 mm 数值（如 `0mm`、`3mm`、`5mm`、`10mm`） |
+| **满版出血** | 四周各 `3 mm` | 任意 mm 数值（如 `0mm`、`3mm`、`5mm`、`10mm`） |
 | **四角裁切线** | `开启 (on)`（独立图层 `layer-crop-marks`，位于出血区外侧） | `开启 (on)`、`关闭 (off)` |
 | **区域 / ICC 标准** | `auto`（语系优先：亚洲 `JapanColor`、欧洲 `FOGRA39`、北美 `GRACoL`） | `auto`、`asia`、`eu`、`na` 或自定义 `.icc` 路径 |
 
@@ -59,26 +85,43 @@ agy plugin install https://github.com/sylphlin/raster-to-print
   ```text
   /raster-to-print @poster_highres.png
   ```
-- **明确指定输出参数**：
+- **明确指定亚洲印刷标准（`JapanColor`）**：
   ```text
-  /raster-to-print 原图: @poster_highres.png, 出血: 3mm, 输出: SVG + PDF
+  /raster-to-print 原图: @poster_highres.png, 区域: asia, 出血: 3mm, 输出: SVG + PDF
   ```
-- **仅导出全转曲 SVG（供 Illustrator 微调）**：
+- **仅导出全转曲印刷 SVG（供 Illustrator 微调）**：
   ```text
   /raster-to-print 原图: @poster_highres.png, 输出: SVG
   ```
-- **大型展架 / 易拉宝（自定义出血、关闭裁切线）**：
+- **大型展架 / 易拉宝（自定义 10 mm 出血、关闭裁切线）**：
   ```text
-  /raster-to-print 原图: @rollup_banner.png, 出血: 10mm, 裁切线: 关闭
+  /raster-to-print 原图: @rollup_banner.png, 区域: asia, 出血: 10mm, 裁切线: 关闭
   ```
 - **欧洲印刷标准（`Coated FOGRA39`）**：
   ```text
   /raster-to-print 原图: @poster_highres.png, ICC: CoatedFOGRA39
   ```
 
+> [!TIP]
+> 若系统语言设为英文（`en_US`），但文件需交给中国大陆、日本或其他亚洲地区的印刷厂，建议加上 `区域: asia` 或 `ICC: JapanColor` 以明确锁定亚洲印刷色彩标准。
+
 ---
 
-## 技术架构与实战挑战
+## 适用素材与防呆规则
+
+| 素材类型 | 支持状态 | 处理方式 |
+| :--- | :--- | :--- |
+| AI 活动海报、宣传单、信息图、One-Pager、大型易拉宝（如 `2:5`） | ✅ 最适合 | 完整执行 Trace-First 矢量化、满版出血与 CMYK PDF/X-1a 导出 |
+| 丢失 `.ai` / `.psd` 源文件的高分辨率成品图 | ✅ 支持 | 重建可编辑分层 SVG 与印刷用 PDF |
+| 含局部人像／商品实拍图的混合版面 | ⚠️ 询问确认 | 绝不对照片区跑自动描图，先询问嵌入高分辨率原图裁切或改用占位框 |
+| 纯写实摄影、水彩／油画／颗粒笔触插画、写实 3D 渲染 | ❌ 主动阻挡 | 不适合矢量化，主动提醒改以高分辨率 CMYK 位图直接送印 |
+| 低分辨率或经聊天框压缩的缩略图 | ❌ 主动阻挡 | 停下并提示改以 `@文件` 或本地高分辨率原图路径重新输入 |
+
+*(附注：极细小字 `stroke < 2.8 px` 或原图模糊字会自动退回字体转曲；若正文含罕见商用字体，可通过 `--font-dir` 指定品牌字体目录，或用产出的 SVG 进 Illustrator 微调。)*
+
+---
+
+## 处理流程
 
 ```mermaid
 flowchart TD
@@ -127,27 +170,36 @@ flowchart TD
     CMYK --> OUT_PDF
 ```
 
-### 我们面临了哪些真实挑战？如何解决？
+---
 
-1. **长海报或超大展板直接看会糊，硬切又容易把字切一半**
-   - *解法*：`inspect_image.py` 与 `finalize_svg.py` 保持 `<= 1800 px` 小图单张不切，大图按**出血前裁切尺寸**搭配 `1.25×` 短边保护算出 2D 网格（`1×N` / `M×1` / `N×N`，每块 `1536 px`），在预计切线 `±12%` 范围内校验留白缝隙能量（无干净留白时拒绝切分短轴），并附带 `8%` 重叠缓冲。
-2. **换字体易破坏品牌识别与字距行距，直接描渐变又会色阶断层**
-   - *解法*：采用**光学三分法／Trace-First 策略**——平滑渐变背景保留原生 SVG（零断层且支持 `3 mm` 出血），而**所有清晰前景元素（Logo、图标、主副标题与笔画 `>= 2.8 px` 的清晰正文）默认直接走 `trace_region.py` 描绘**。支持纯色／2D 平面渐变自动去背、RGBA 50% 抗锯齿切分、`2×`/`4×` 超采样、`vtracer` 堆叠样条、子像素笔画宽度检测（`< 2.8 px` 告警）以及 `resvg-py` 保真度校验（`IoU`/`AreaRatio`/`MAE`）与自动校准；QR Code 采用 90° 锐利多边形并验证扫描。
-3. **极小字与 AI 模糊字回退：跨平台多语系 CJK 与品牌字体对齐**
-   - *解法*：仅在 `stroke < 2.8 px` 或原图模糊／含 AI 伪字时回退至 `outline_svg_text.py`（`fonttools` + `uharfbuzz`）。支持 `--font-dir` 品牌字体目录、Sans／Serif（自动缓存 `Noto Sans CJK` / `Noto Serif CJK`）、4 档字重（`300`/`400`/`500`/`700`）与 `textLength` 行宽自动校准，并排除符号字体、按实际文字校验简繁日韩 `cmap` 覆盖率（`>= 90%`）。
-4. **描图框切太宽误吃旁边文字导致重影，以及全页排版偏移难察觉**
-   - *解法*：`finalize_svg.py` 内建描图群组与文字外框的碰撞检测，并支持 `--source-image` 双层视觉差异比对（Tier 1 严格校验 Logo/QR 区域保真度，Tier 2 柔化网格校验全页结构布局并生成 `<stem>_diff.png` 红色差异热图），与 2D 高清切片和 QR 验证一并作为导出 PDF 前的把关环节。
-5. **SVG 无 CMYK、黑字变四色黑、Linux Ghostscript 权限与出差误选地区标准**
-   - *解法*：`export_cmyk_pdf.py` 兼容 Debian `colord` ICC 配置文件并为 Ghostscript 10.08+ 自动附加 `--permit-file-read` 转 PDF/X-1a（PDF 1.3），将四色黑规范化为纯黑 `100% K`，通过 `pikepdf` 写入 `TrimBox`/`BleedBox`、自动补嵌 `/GTS_PDFX` `/OutputIntents` 并执行零 Java 体检（`OutputIntents`、0 字体、0 RGB、0 `/SMask`、TAC 与极细线检查）；`--region auto` 采“语系优先＋时区冲突提示”。
-6. **无浏览器服务器与写实照片处理**
-   - *解法*：预览采用免浏览器 `resvg-py`，PDF 支持 `cairosvg` 备援；整张写实照片直接阻挡，混合版面局部照片绝不描图并先询问用户。
+## 项目结构
+
+```text
+raster-to-print/
+├── plugin.json                  # Antigravity Plugin 描述文件
+├── assets/
+│   ├── logo.svg                 # Plugin 矢量图标
+│   ├── overview.png             # 输出总览预览图
+│   └── before-after.png         # 局部放大 Before / After 对比图
+├── rules/
+│   └── AGENTS.md                # 封装的客户端执行规范
+├── skills/
+│   └── raster-to-print/
+│       ├── SKILL.md             # Agent Skill 规范文件
+│       └── scripts/
+│           ├── inspect_image.py         # 原图分辨率检查、QR 解码与自适应 2D 切片
+│           ├── trace_region.py          # Trace-First 渐变去背、笔画宽度检测、VTracer 与 QR 提取
+│           ├── outline_svg_text.py      # 极小字回退转曲引擎 (--font-dir、4 档字重、textLength)
+│           ├── finalize_svg.py          # 一站式碰撞检查、转曲、出血、双层视觉比对与 QR 把关
+│           └── export_cmyk_pdf.py       # Ghostscript CMYK PDF/X-1a 转档与 Preflight 检查
+├── tests/
+│   └── test_raster_to_print.py  # 切片、Logo 保真度、多语系 CJK 字体与 CMYK PDF 离线单元测试
+├── LICENSE
+└── README*.md
+```
 
 ---
 
-## 环境需求与授权协议
-
-- **[uv](https://docs.astral.sh/uv/)**（按需加载 Python 依赖，无需 Rust）
-- **Google Chrome / Chromium** *(可选；无浏览器时 PDF 使用 `cairosvg` 备援，PNG 预览使用 `resvg-py`)*
-- **Ghostscript + ICC Profiles** *(仅导出 CMYK PDF/X-1a 时需要)*：`sudo apt-get install -y ghostscript icc-profiles`（Linux）或 `brew install ghostscript`（macOS）
+## 开源协议
 
 本项目采用 [MIT License](LICENSE) 开源协议。

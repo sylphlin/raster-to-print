@@ -1,5 +1,7 @@
 # Raster to Print (`raster-to-print`)
 
+> Convert high-resolution raster posters, flyers, and infographics (`PNG` / `JPG`) into Adobe Illustrator-ready, 100% outlined vector SVGs and press-ready CMYK PDF/X-1a files.
+
 [![GitHub license](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/sylphlin/raster-to-print/blob/main/LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-brightgreen.svg)](https://www.python.org/)
 [![VTracer](https://img.shields.io/badge/VTracer-Spline%20Tracing-orange.svg)](https://github.com/visioncortex/vtracer)
@@ -9,23 +11,39 @@
 
 [English (en)](README.md) | [繁體中文 (zh-TW)](README.zh-TW.md) | [简体中文 (zh-CN)](README.zh-CN.md) | [日本語 (ja)](README.ja.md) | [한국어 (ko)](README.ko.md)
 
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="assets/overview.png" alt="Raster PNG converted to outlined vector SVG and CMYK PDF with 3 mm bleed" />
+      <br />
+      <sub><b>Output Overview</b>: Pure vector paths, 3 mm bleed, corner crop marks, and CMYK</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="assets/before-after.png" alt="Before and after zoomed detail comparison for typography, multi-color logo, and QR code" />
+      <br />
+      <sub><b>Zoomed Detail</b>: Crisp outlined type, seamless logos, and sharp 90° QR codes</sub>
+    </td>
+  </tr>
+</table>
+
 ---
 
-## Why This Skill?
+## Why `raster-to-print`?
 
-### The Problem
+AI image generators—and exported graphics where the original `.ai` / `.psd` source is lost—leave you with only a flat raster image (`PNG` / `JPG`). Sending raw rasters to commercial print shops or generic auto-trace tools leads to predictable failures:
 
-AI image generators can create polished posters, flyers, and infographics in seconds—but they only output flat raster images (`PNG` / `JPG`) with **no original vector design file** (`.ai` / `.psd`). The same problem happens whenever you only have an exported raster graphic on hand. Sending a flat raster image straight to commercial printing usually fails:
+| Pitfall Without `raster-to-print` | How `raster-to-print` Prevents It |
+| :--- | :--- |
+| **Missing fonts break layouts, or auto-trace turns copy into blobs** | Uses a Trace-First strategy (headlines & crisp text `>= 2.8 px` are traced directly to keep exact glyphs); micro-text falls back to multi-script CJK / `--font-dir` brand fonts and is **100% outlined** (zero remaining `<text>`) |
+| **Brand logos distort or leave white hairline seams between colors** | Automatic flat/gradient background removal + `2×`/`4×` supersampling + `vtracer` stacked splines, verified automatically with `resvg-py` fidelity metrics |
+| **QR code corners round off and fail to scan in print** | Rebuilt independently as **sharp 90° polygons** and verified scannable via OpenCV before export |
+| **White trim edges from missing bleed, wrong physical dimensions** | Writes 300 DPI physical `mm` dimensions, extends full bleed on all 4 sides (default `3 mm`), and adds corner crop marks on a dedicated layer |
+| **RGB rejections or fuzzy 4-color rich black on small black text** | Exports `DeviceCMYK` **PDF/X-1a** (Asia `JapanColor`, EU `FOGRA39`, NA `GRACoL`), normalizes black text & QR codes to single-channel **100% K pure black**, and runs `pikepdf` preflight |
+| **Unnoticed ghosted text or ruined photographic prints** | Checks traced-vs-text overlaps before outlining, runs a two-tier visual diff heatmap gate, blocks full photographs upfront, and never auto-traces local photos |
 
-- **Auto-trace tools ruin details**: Small text becomes blurry blobs, company logos lose their exact proportions, and QR codes stop scanning.
-- **Print shops reject raw exports**: Missing fonts break layouts, missing bleed causes white trim edges, and black text prints as muddy 4-color ink instead of sharp black.
-
-### How `raster-to-print` Solves It
-
-Give Antigravity your high-resolution image with `@file`. The plugin converts it into **two print-ready files** on both **Linux** and **macOS**:
-
-1. **An editable vector SVG** (`<name>_print_bleed.svg`): All text is converted to shapes (zero font issues), logos and QR codes match the original image accurately, and full bleed with corner crop marks is ready for Adobe Illustrator.
-2. **A press-ready CMYK PDF** (`<name>_print_cmyk.pdf`): Uses your regional print color standard with verified print-shop quality checks.
+On both **Linux** and **macOS**, one command produces two print-grade deliverables:
+1. **`<name>_print_bleed.svg`**: 100% outlined pure-vector print file ready for fine-tuning in Adobe Illustrator.
+2. **`<name>_print_cmyk.pdf`**: Commercial press-ready CMYK PDF/X-1a compliant with regional ICC standards.
 
 ---
 
@@ -37,12 +55,20 @@ Give Antigravity your high-resolution image with `@file`. The plugin converts it
 agy plugin install https://github.com/sylphlin/raster-to-print
 ```
 
+> [!NOTE]
+> **Requirements**: Python 3.10+ and [uv](https://docs.astral.sh/uv/) (all Python dependencies load on demand—no manual `pip install` or Rust compiler required). Ghostscript and ICC profiles are only needed for CMYK PDF/X-1a export:
+> - **macOS**: `brew install ghostscript`
+> - **Linux (Debian/Ubuntu)**: `sudo apt-get install -y ghostscript icc-profiles`
+> - **Browser (optional)**: Falls back automatically to `resvg-py` (previews) and `cairosvg` (PDF) when Chrome / Chromium is absent.
+
 ### 2. Run in Antigravity
 
 > [!IMPORTANT]
-> **Always reference your image using `@file` (for example, `@poster_highres.png`) or its local file path.** Do not paste or drag-and-drop large images directly into the chat input box—chat uploads automatically downscale large images, which makes small text and QR codes unreadable.
+> **Always reference your image using `@file` (for example, `@poster_highres.png`) or its local file path.** Do not paste or drag-and-drop large images directly into the chat box—chat uploads downscale images and make small text and QR codes unreadable.
 
-Running `/raster-to-print @poster_highres.png` automatically converts all text to curves, traces logos and QR codes accurately, checks for photographic content, adds `3 mm` bleed with crop marks, verifies visual/QR output, and exports a checked CMYK PDF.
+```text
+/raster-to-print @poster_highres.png
+```
 
 ### Configurable Options
 
@@ -67,18 +93,35 @@ Running `/raster-to-print @poster_highres.png` automatically converts all text t
   ```text
   /raster-to-print Source: @poster_highres.png, Output: SVG
   ```
-- **Large-Format Banner (Custom Bleed, No Crop Marks)**:
+- **Large-Format Roll-up Banner (Custom 10 mm Bleed, No Crop Marks)**:
   ```text
   /raster-to-print Source: @rollup_banner.png, Bleed: 10mm, Crop marks: off
   ```
-- **European Print Standard (`Coated FOGRA39`)**:
+- **Explicit Regional Print Standard (Europe `Coated FOGRA39` / Asia `JapanColor`)**:
   ```text
   /raster-to-print Source: @poster_highres.png, ICC: CoatedFOGRA39
   ```
 
+> [!TIP]
+> By default, `auto` selects the print standard from your OS locale (`GRACoL` for `en_US`, `FOGRA39` for Europe, `JapanColor` for Asia). If your OS UI is set to `en_US` while printing in Europe or Asia, explicitly pass `Region: eu`, `Region: asia`, `ICC: CoatedFOGRA39`, or `ICC: JapanColor`.
+
 ---
 
-## Technical Architecture & Engineering Challenges
+## Supported Inputs & Guardrails
+
+| Input Type | Status | Behavior |
+| :--- | :--- | :--- |
+| AI-generated event posters, flyers, infographics, one-pagers, tall roll-up banners (e.g., `2:5`) | ✅ Best | Full Trace-First vectorization, bleed/crop marks, and CMYK PDF/X-1a export |
+| High-resolution exports missing `.ai` / `.psd` source files | ✅ Supported | Rebuilds editable layered SVG and press-ready PDF |
+| Mixed layouts with local portraits or product photos | ⚠️ Prompt | Never auto-traces photo areas; pauses to ask whether to embed high-res crops or use placeholders |
+| Pure photorealistic photos, watercolor/oil/grainy illustrations, photorealistic 3D renders | ❌ Blocked | Unsuitable for vectorization; stops upfront and recommends high-res CMYK raster printing |
+| Low-resolution or chat-compressed thumbnails | ❌ Blocked | Stops and prompts for `@file` or the local path to the high-resolution original |
+
+*(Note: Ultra-thin micro-copy `stroke < 2.8 px` or blurred source text falls back to font outlining. If your layout uses rare commercial fonts, pass a custom font directory via `--font-dir` or fine-tune the delivered SVG in Illustrator.)*
+
+---
+
+## Pipeline Architecture
 
 ```mermaid
 flowchart TD
@@ -127,47 +170,17 @@ flowchart TD
     CMYK --> OUT_PDF
 ```
 
-### Real-World Challenges & How We Solved Them
-
-1. **Tall Posters & Large Boards Become Blurry Thumbnails in Vision Models**
-   - *Challenge*: Gemini 4 allocates a fixed `1,120`-token default budget per image. Feeding a tall `2:5` poster or an `8000×8000` board in one shot shrinks small text until errors become invisible; naive cuts or bleed-margin expansion slice centered headlines or small wide badges in half.
-   - *Solution*: `inspect_image.py` and `finalize_svg.py` keep images `<= 1800 px` on both edges as a single `1×1` view, compute larger adaptive 2D grids (`1×N`, `M×1`, or `N×N`, `1536 px` per tile) from pre-bleed trim dimensions with `1.25×` short-axis protection, validate whitespace gutter energy within `±12%` (refusing to split an axis with no clean gutter), and add an `8%` overlap buffer.
-
-2. **Font Substitution Breaks Brand Identity, While Tracing Gradients Causes Banding**
-   - *Challenge*: Replacing logos or display headlines with system fonts alters typography, kerning, and line height; tracing smooth gradients directly creates contour bands; thin wordmarks bloat under naive thresholds.
-   - *Solution*: `raster-to-print` uses an **Optical 3-Tier Trace-First Strategy**: smooth backgrounds and gradients stay native SVG `<rect>`/`<linearGradient>` (for banding-free `3 mm` bleed), while **all** crisp foreground logos, icons, headlines, and thick body text (`stroke >= 2.8 px`) are traced directly via `trace_region.py`. It combines flat/gradient-plane background removal, RGBA-aware 50% thresholding, `2×`/`4×` supersampling, `vtracer` stacked splines, sub-pixel `stroke_px` checks (`[Traceability WARN]` below `2.8 px`), and `resvg-py` fidelity verification (`IoU`, `AreaRatio`, `MAE`) with single-pass auto-calibration. QR codes use sharp 90° polygons.
-
-3. **Micro-Text & Blurred AI Text Fallback Across Multi-Script CJK & Minimal Linux**
-   - *Challenge*: Ultra-thin text (`stroke < 2.8 px`) or blurred/AI-glitched micro-copy lacks enough pixels to trace cleanly and must fall back to font outlines; slim Linux containers often lack CJK fonts or mismatch script, style, and weights.
-   - *Solution*: `outline_svg_text.py` uses cross-platform `fonttools` + `uharfbuzz`, supports `--font-dir` brand font directories, Sans/Serif styles (with `Noto Sans CJK` / `Noto Serif CJK` auto-caching), 4 weights (`300`/`400`/`500`/`700`), and SVG `textLength` line-width calibration. It rejects symbol/emoji fonts, detects the SVG script (SC/TC/JA/KO), and verifies actual character `cmap` coverage (`>= 90%`).
-
-4. **Wide Trace Crops Cause Ghosted Text & Layout Shifts Go Unnoticed**
-   - *Challenge*: If a traced icon box extends slightly into nearby copy, the same character gets traced and drawn again as outlined text; missing blocks or shifted logos are hard to spot in a compressed overview.
-   - *Solution*: `finalize_svg.py` checks bounding-box overlaps between every `vtracer` group (including scaled transforms) and every `<text>` element before outlining. With `--source-image`, it runs a two-tier visual diff gate—Tier 1 strict pixel fidelity (`IoU`, `AreaRatio`, `MAE`) on every traced logo/QR region and Tier 2 coarse blurred layout checks—and outputs a 3-panel red diff heatmap (`<stem>_diff.png`) plus 2D preview tiles and QR verification *before* PDF export.
-
-5. **SVG Has No CMYK, Black Prints as 4-Color Ink, and Linux Ghostscript Needs Strict PDF/X-1a Setup**
-   - *Challenge*: Browser PDF exports stay RGB; naive ICC conversion turns black QR codes and small text into blurry 4-color rich black; Ghostscript 10.08+ `-dSAFER` blocks reading ICC directories or omits `/OutputIntents`; timezone-only region detection picks the wrong standard while traveling.
-   - *Solution*: `export_cmyk_pdf.py` detects regional ICC profiles (including Debian `colord`), passes `--permit-file-read` to Ghostscript for PDF/X-1a (`PDF 1.3`, `DeviceCMYK`), normalizes rich black to pure `100% K`, writes `TrimBox`/`BleedBox` and missing `/GTS_PDFX` `/OutputIntents` via `pikepdf`, and runs zero-Java preflight checks (`OutputIntents`, `0` fonts, `0` RGB, `0` `/SMask`, TAC > 320%, hairlines < 0.25 pt). `--region auto` prioritizes OS locale over timezone and warns if they differ.
-
-6. **Headless Servers Without Chrome & Photographic Content**
-   - *Challenge*: Minimal Linux servers often lack Chrome/Chromium; full photographs should not be vectorized.
-   - *Solution*: Preview rendering uses browser-free `resvg-py`, and PDF export falls back to `cairosvg` when Chrome is absent. Full photographic images are blocked upfront; mixed layouts with local portraits/product photos are never traced and prompt the user before embedding high-res crops.
-
 ---
 
-## Prerequisites & Project Structure
-
-- **[uv](https://docs.astral.sh/uv/)**: Loads all Python packages automatically on demand (no manual `pip install` or Rust required).
-- **Google Chrome / Chromium** *(optional; `cairosvg` fallback for PDF, `resvg-py` for PNG previews)*.
-- **Ghostscript + ICC Profiles** *(optional, required only for CMYK PDF/X-1a export)*:
-  - **Linux (Debian/Ubuntu)**: `sudo apt-get install -y ghostscript icc-profiles`
-  - **macOS**: `brew install ghostscript`
+## Project Structure
 
 ```text
 raster-to-print/
 ├── plugin.json                  # Antigravity plugin manifest
 ├── assets/
-│   └── logo.svg                 # Plugin vector icon
+│   ├── logo.svg                 # Plugin vector icon
+│   ├── overview.png             # Output overview preview
+│   └── before-after.png         # Zoomed before/after detail comparison
 ├── rules/
 │   └── AGENTS.md                # Packaged client execution invariants
 ├── skills/
