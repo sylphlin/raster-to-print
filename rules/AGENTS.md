@@ -10,10 +10,10 @@ When you execute tasks or skills from this plugin, you MUST follow these operati
 - Do NOT edit or overwrite plugin scripts during task execution.
 - Resolve `<PLUGIN_ROOT>` as two directory levels above `skills/raster-to-print/SKILL.md` (`../../`, e.g., `~/.gemini/config/plugins/raster-to-print`).
 
-## 2. High-Resolution Source & Visual Photo Guard
+## 2. High-Resolution Source & 3-Track Content Routing
 - Always run `inspect_image.py` first to verify pixel dimensions and decode QR codes.
 - If the user pasted an image directly into chat and the platform downscaled it (blurry small text or unreadable QR code), stop immediately and ask for `@file` or the local path to the high-resolution original.
-- Visually inspect the image: if it is a full photographic poster, stop and inform the user it is unsuitable for vector conversion. For mixed layouts with local photos (portraits/product shots), NEVER trace them with `vtracer`; ask the user whether to embed the high-res raster crop or abort.
+- Visually route the image across 3 tracks: (A) Vector graphics/posters/infographics → full Trace-First SVG + CMYK PDF/X-1a; (B) Pure photographs, watercolors, oil paintings, or photorealistic 3D renders → NEVER vectorize; inform the user and route directly to `export_cmyk_pdf.py` (Direct Raster Prepress: `3 mm` mirror bleed, vector crop marks, regional CMYK PDF/X-1a, optional CMYK TIFF, and 300/150 DPI size check; warn if `< 150 DPI`); (C) Mixed layouts with local photos → NEVER trace photos with `vtracer`; keep photo regions as high-res embedded raster layers beneath vector logos/text/QR.
 
 ## 3. Trace-First Foreground Fidelity & Verification Gate
 - Use an Optical 3-Tier strategy: keep smooth backgrounds/gradients as native SVG `<rect>`/`<linearGradient>` (for banding-free `3 mm` bleed), and trace **all** crisp foreground logos, icons, headlines, and sufficiently thick text (`stroke >= 2.8px`) directly with `trace_region.py --mode vtracer` (with `--with resvg-py` enabled to verify `[Logo Fidelity PASS]`). NEVER use `<text>` for brand logos or wordmarks.

@@ -462,6 +462,60 @@ class TestCMYKPdfLinuxFixes(unittest.TestCase):
                 stream_bytes = verified.pages[0].Contents.read_bytes()
                 self.assertIn(b"0 0 0 1 k", stream_bytes)
 
+    def test_raster_prepress_dpi_mirror_bleed_pdf_and_cmyk_tiff(self) -> None:
+        # 1. Effective DPI tiers (optimal / large-format / low-dpi)
+        m_opt = export_cmyk_pdf.compute_raster_print_metrics(3000, 4000, dpi=300.0)
+        self.assertEqual(m_opt["quality_tier"], "optimal")
+        self.assertAlmostEqual(float(m_opt["trim_w_mm"]), 254.0, places=1)
+
+        m_large = export_cmyk_pdf.compute_raster_print_metrics(2000, 3000, target_width_mm=297.0)
+        self.assertEqual(m_large["quality_tier"], "large-format")
+        self.assertGreaterEqual(float(m_large["effective_dpi"]), 150.0)
+
+        m_low = export_cmyk_pdf.compute_raster_print_metrics(1000, 1500, target_width_mm=400.0)
+        self.assertEqual(m_low["quality_tier"], "low-dpi")
+        self.assertLess(float(m_low["effective_dpi"]), 150.0)
+
+        # 2. Mirror bleed keeps original interior 100% untouched and reflects edges cleanly
+        src = Image.new("RGB", (60, 40), (20, 40, 80))
+        draw = ImageDraw.Draw(src)
+        draw.rectangle((0, 0, 5, 39), fill=(220, 30, 30))
+        bled = export_cmyk_pdf.apply_mirror_bleed(src, bleed_px=10)
+        self.assertEqual(bled.size, (80, 60))
+        # Original interior sits untouched at (10..70, 10..50)
+        self.assertEqual(bled.getpixel((10, 20)), (220, 30, 30))
+        # Mirrored left bleed reflects the red border rather than inserting white
+        self.assertEqual(bled.getpixel((8, 20)), (220, 30, 30))
+
+        # 3. Direct raster_to_rgb_pdf builds PDF 1.3 with vector crop marks and fails RGB preflight until CMYK
+        with tempfile.TemporaryDirectory() as tmp:
+            rgb_pdf = os.path.join(tmp, "raster_rgb.pdf")
+            w_mm, h_mm = export_cmyk_pdf.raster_to_rgb_pdf(
+                bled, rgb_pdf, trim_w_mm=100.0, trim_h_mm=80.0, bleed_mm=3.0, crop_marks=True
+            )
+            self.assertAlmostEqual(w_mm, 121.0, places=1)
+            self.assertAlmostEqual(h_mm, 101.0, places=1)
+            with pikepdf.open(rgb_pdf) as doc:
+                self.assertEqual(str(doc.pdf_version), "1.3")
+                raw = doc.pages[0].Contents.read_bytes()
+                self.assertIn(b"0 0 0 1 K 0.35 w", raw)
+                self.assertIn(b"/Im0 Do", raw)
+            # Preflight must reject an unconverted RGB XObject image
+            with self.assertRaises(SystemExit) as ctx:
+                export_cmyk_pdf.preflight_check(rgb_pdf)
+            self.assertIn("RGB image XObject", str(ctx.exception))
+
+            # 4. Real CMYK TIFF export when a local CMYK ICC profile exists on macOS/Linux
+            local_cmyk_icc = export_cmyk_pdf.find_icc_profile(None, "asia")
+            if not local_cmyk_icc and os.path.exists("/System/Library/ColorSync/Profiles/Generic CMYK Profile.icc"):
+                local_cmyk_icc = "/System/Library/ColorSync/Profiles/Generic CMYK Profile.icc"
+            if local_cmyk_icc:
+                out_tif = os.path.join(tmp, "out_cmyk.tif")
+                export_cmyk_pdf.export_cmyk_tiff(bled, local_cmyk_icc, out_tif, eff_dpi=300.0)
+                with Image.open(out_tif) as verified_tif:
+                    self.assertEqual(verified_tif.mode, "CMYK")
+                    self.assertTrue(verified_tif.info.get("icc_profile"))
+
 
 if __name__ == "__main__":
     unittest.main()

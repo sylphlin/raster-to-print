@@ -1,9 +1,13 @@
-"""Export an outlined SVG (with bleed) to a print-ready CMYK PDF/X-1a file.
+"""Export an outlined SVG or high-res raster graphic to print-ready CMYK PDF/X-1a (and optional CMYK TIFF).
 
 Cross-platform (Linux & macOS):
-1. Renders SVG -> vector RGB PDF via headless Chrome/Chromium.
-2. Converts RGB PDF -> CMYK PDF/X-1a via Ghostscript (gs) with a CMYK ICC profile.
-3. Writes exact TrimBox and BleedBox metadata via pikepdf.
+- Vector / Hybrid (.svg): renders SVG -> vector RGB PDF via headless Chrome/Chromium (or cairosvg),
+  then converts RGB PDF -> CMYK PDF/X-1a via Ghostscript with regional CMYK ICC profile.
+- Direct Raster Prepress (.png/.jpg/.webp/.tif for photos, watercolors, oil paintings, 3D renders):
+  checks effective DPI, applies 3 mm mirror-edge bleed (zero cropping), embeds lossless raster +
+  pure-black vector crop marks into RGB PDF via pikepdf, converts to CMYK PDF/X-1a via Ghostscript,
+  and optionally exports a 300 DPI lossless CMYK TIFF with embedded ICC via Pillow ImageCms.
+- Finalizes exact TrimBox/BleedBox, /OutputIntents, pure 100% K vector black, and pikepdf preflight.
 """
 
 import argparse
@@ -16,6 +20,8 @@ import tempfile
 import pikepdf
 
 PT_PER_MM = 72.0 / 25.4
+MM_PER_INCH = 25.4
+RASTER_EXTENSIONS = (".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff")
 
 CHROME_CANDIDATES = [
     "google-chrome",
@@ -130,6 +136,184 @@ def parse_svg_mm(svg_path: str) -> tuple[float, float]:
     return float(w_m.group(1)), float(h_m.group(1))
 
 
+def compute_raster_print_metrics(
+    px_w: int,
+    px_h: int,
+    dpi: float = 300.0,
+    target_width_mm: float | None = None,
+) -> dict[str, float | str]:
+    """Compute effective DPI, trim dimensions (mm), and 300/150 DPI max sizes for raster prepress."""
+    max_w_300 = px_w / 300.0 * MM_PER_INCH
+    max_h_300 = px_h / 300.0 * MM_PER_INCH
+    max_w_150 = px_w / 150.0 * MM_PER_INCH
+    max_h_150 = px_h / 150.0 * MM_PER_INCH
+
+    if target_width_mm and target_width_mm > 0:
+        eff_dpi = px_w / (target_width_mm / MM_PER_INCH)
+        trim_w_mm = target_width_mm
+        trim_h_mm = target_width_mm * (px_h / max(1, px_w))
+    else:
+        eff_dpi = dpi
+        trim_w_mm = px_w / eff_dpi * MM_PER_INCH
+        trim_h_mm = px_h / eff_dpi * MM_PER_INCH
+
+    tier = "optimal" if eff_dpi >= 300.0 else ("large-format" if eff_dpi >= 150.0 else "low-dpi")
+    return {
+        "effective_dpi": eff_dpi,
+        "trim_w_mm": trim_w_mm,
+        "trim_h_mm": trim_h_mm,
+        "max_w_300_mm": max_w_300,
+        "max_h_300_mm": max_h_300,
+        "max_w_150_mm": max_w_150,
+        "max_h_150_mm": max_h_150,
+        "quality_tier": tier,
+    }
+
+
+def apply_mirror_bleed(rgb_img, bleed_px: int):
+    """Extend image edges outward by bleed_px using seamless mirror reflection (zero cropping)."""
+    import numpy as np
+    from PIL import Image
+
+    if bleed_px <= 0:
+        return rgb_img.convert("RGB")
+    arr = np.array(rgb_img.convert("RGB"), dtype=np.uint8)
+    pad_mode = "reflect" if bleed_px < min(arr.shape[0], arr.shape[1]) else "edge"
+    padded = np.pad(arr, ((bleed_px, bleed_px), (bleed_px, bleed_px), (0, 0)), mode=pad_mode)
+    return Image.fromarray(padded, mode="RGB")
+
+
+def prepare_raster_for_print(
+    image_path: str,
+    bleed_mm: float,
+    dpi: float = 300.0,
+    target_width_mm: float | None = None,
+    bleed_mode: str = "mirror",
+):
+    """Load raster image (compositing alpha over white), check effective DPI, and apply bleed."""
+    from PIL import Image
+
+    Image.MAX_IMAGE_PIXELS = None
+    src_rgba = Image.open(image_path).convert("RGBA")
+    bg_white = Image.new("RGBA", src_rgba.size, (255, 255, 255, 255))
+    src_rgb = Image.alpha_composite(bg_white, src_rgba).convert("RGB")
+
+    metrics = compute_raster_print_metrics(src_rgb.width, src_rgb.height, dpi=dpi, target_width_mm=target_width_mm)
+    eff_dpi = float(metrics["effective_dpi"])
+    trim_w_mm = float(metrics["trim_w_mm"])
+    trim_h_mm = float(metrics["trim_h_mm"])
+
+    print(
+        f"[Raster Prepress] Source: {src_rgb.width}x{src_rgb.height} px | "
+        f"Effective DPI: {eff_dpi:.1f} ({metrics['quality_tier']}) | "
+        f"Max 300 DPI: {metrics['max_w_300_mm']:.1f}x{metrics['max_h_300_mm']:.1f}mm | "
+        f"Max 150 DPI: {metrics['max_w_150_mm']:.1f}x{metrics['max_h_150_mm']:.1f}mm"
+    )
+    if metrics["quality_tier"] == "low-dpi":
+        print(
+            f"[DPI WARNING] Effective resolution is {eff_dpi:.1f} DPI (< 150 DPI). "
+            "Reduce physical print dimensions or provide a higher-resolution source image."
+        )
+
+    if bleed_mode == "crop":
+        # Treat outer bleed_mm of source image as bleed (trim box inset by bleed_mm)
+        bled_img = src_rgb
+        trim_w_mm = max(1.0, trim_w_mm - 2.0 * bleed_mm)
+        trim_h_mm = max(1.0, trim_h_mm - 2.0 * bleed_mm)
+    else:
+        bleed_px = max(0, int(round(bleed_mm / MM_PER_INCH * eff_dpi)))
+        bled_img = apply_mirror_bleed(src_rgb, bleed_px)
+
+    return bled_img, trim_w_mm, trim_h_mm, eff_dpi, metrics
+
+
+def raster_to_rgb_pdf(
+    bled_rgb_img,
+    rgb_pdf: str,
+    trim_w_mm: float,
+    trim_h_mm: float,
+    bleed_mm: float,
+    crop_marks: bool,
+) -> tuple[float, float]:
+    """Build a lossless RGB PDF 1.3 with exact mm page dimensions and vector corner crop marks."""
+    margin_mm = (bleed_mm + 7.5) if crop_marks else bleed_mm
+    total_w_mm = trim_w_mm + 2.0 * margin_mm
+    total_h_mm = trim_h_mm + 2.0 * margin_mm
+
+    page_w_pt = total_w_mm * PT_PER_MM
+    page_h_pt = total_h_mm * PT_PER_MM
+    img_x_pt = (margin_mm - bleed_mm) * PT_PER_MM
+    img_y_pt = (margin_mm - bleed_mm) * PT_PER_MM
+    img_w_pt = (trim_w_mm + 2.0 * bleed_mm) * PT_PER_MM
+    img_h_pt = (trim_h_mm + 2.0 * bleed_mm) * PT_PER_MM
+
+    rgb_clean = bled_rgb_img.convert("RGB")
+    pdf = pikepdf.Pdf.new()
+    page = pdf.add_blank_page(page_size=(page_w_pt, page_h_pt))
+
+    im_stream = pdf.make_stream(rgb_clean.tobytes())
+    im_stream["/Type"] = pikepdf.Name("/XObject")
+    im_stream["/Subtype"] = pikepdf.Name("/Image")
+    im_stream["/Width"] = rgb_clean.width
+    im_stream["/Height"] = rgb_clean.height
+    im_stream["/ColorSpace"] = pikepdf.Name("/DeviceRGB")
+    im_stream["/BitsPerComponent"] = 8
+
+    page["/Resources"] = pikepdf.Dictionary({"/XObject": pikepdf.Dictionary({"/Im0": im_stream})})
+
+    cmds = [f"q {img_w_pt:.4f} 0 0 {img_h_pt:.4f} {img_x_pt:.4f} {img_y_pt:.4f} cm /Im0 Do Q"]
+    if crop_marks:
+        tx0 = margin_mm * PT_PER_MM
+        ty0 = margin_mm * PT_PER_MM
+        tx1 = (total_w_mm - margin_mm) * PT_PER_MM
+        ty1 = (total_h_mm - margin_mm) * PT_PER_MM
+        off = (bleed_mm + 1.5) * PT_PER_MM
+        ln = 5.0 * PT_PER_MM
+        lines = [
+            (tx0, ty0 - off, tx0, ty0 - off - ln),
+            (tx0 - off, ty0, tx0 - off - ln, ty0),
+            (tx1, ty0 - off, tx1, ty0 - off - ln),
+            (tx1 + off, ty0, tx1 + off + ln, ty0),
+            (tx0, ty1 + off, tx0, ty1 + off + ln),
+            (tx0 - off, ty1, tx0 - off - ln, ty1),
+            (tx1, ty1 + off, tx1, ty1 + off + ln),
+            (tx1 + off, ty1, tx1 + off + ln, ty1),
+        ]
+        cmds.append("q 0 0 0 1 K 0.35 w 2 J")
+        for x1, y1, x2, y2 in lines:
+            cmds.append(f"{x1:.2f} {y1:.2f} m {x2:.2f} {y2:.2f} l S")
+        cmds.append("Q")
+
+    page.Contents = pdf.make_stream(("\n".join(cmds) + "\n").encode("ascii"))
+    pdf.save(rgb_pdf, min_version="1.3", object_stream_mode=pikepdf.ObjectStreamMode.disable)
+    return total_w_mm, total_h_mm
+
+
+def export_cmyk_tiff(bled_rgb_img, icc_path: str, output_tiff: str, eff_dpi: float) -> None:
+    """Convert an RGB raster image to lossless CMYK TIFF with embedded ICC via Pillow ImageCms."""
+    from PIL import ImageCms
+
+    srgb_prof = ImageCms.createProfile("sRGB")
+    cmyk_prof = ImageCms.getOpenProfile(icc_path)
+    cmyk_img = ImageCms.profileToProfile(
+        bled_rgb_img.convert("RGB"),
+        srgb_prof,
+        cmyk_prof,
+        renderingIntent=ImageCms.Intent.PERCEPTUAL,
+        outputMode="CMYK",
+    )
+    with open(icc_path, "rb") as f:
+        icc_bytes = f.read()
+    cmyk_img.save(
+        output_tiff,
+        format="TIFF",
+        compression="tiff_lzw",
+        dpi=(eff_dpi, eff_dpi),
+        icc_profile=icc_bytes,
+    )
+    print(f"Exported CMYK TIFF: {output_tiff} ({eff_dpi:.1f} DPI, ICC: {os.path.basename(icc_path)})")
+
+
 def svg_to_rgb_pdf(svg_path: str, rgb_pdf: str, w_mm: float, h_mm: float) -> None:
     chrome = find_chrome()
     if not chrome:
@@ -184,7 +368,7 @@ _LINE_WIDTH_RE = re.compile(rb"([0-9.]+)\s+w\b")
 
 
 def _normalize_cmyk_stream(stream_bytes: bytes) -> bytes:
-    """Convert rich-black CMYK (high C/M/Y + K) to pure 100% K to prevent registration blur."""
+    """Convert rich-black CMYK vector operators to pure 100% K (leaves raster /XObject shadows intact)."""
     def repl(m: re.Match[bytes]) -> bytes:
         c, m_val, y, k = float(m.group(1)), float(m.group(2)), float(m.group(3)), float(m.group(4))
         op = m.group(5)
@@ -297,6 +481,12 @@ def preflight_check(pdf_path: str) -> None:
                 cs_str = str(cs_val)
                 if "DeviceRGB" in cs_str or "CalRGB" in cs_str:
                     issues.append(f"Page {idx}: RGB color space {cs_name} ({cs_str})")
+            xobjs = res.get("/XObject", pikepdf.Dictionary())
+            for xo_name, xo_val in xobjs.items():
+                if isinstance(xo_val, pikepdf.Stream) and str(xo_val.get("/Subtype", "")) == "/Image":
+                    xo_cs = str(xo_val.get("/ColorSpace", ""))
+                    if "DeviceRGB" in xo_cs or "CalRGB" in xo_cs:
+                        issues.append(f"Page {idx}: RGB image XObject {xo_name} ({xo_cs})")
             contents = page.get("/Contents")
             if contents is None:
                 raw_stream = b""
@@ -328,9 +518,11 @@ def preflight_check(pdf_path: str) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Export SVG to print-ready CMYK PDF/X-1a.")
-    parser.add_argument("input_svg", help="Input bleed SVG path")
-    parser.add_argument("output_pdf", help="Output CMYK PDF path")
+    parser = argparse.ArgumentParser(
+        description="Export an outlined SVG or high-res raster image to print-ready CMYK PDF/X-1a (or CMYK TIFF)."
+    )
+    parser.add_argument("input_file", help="Input bleed SVG or raster image (.png/.jpg/.webp/.tif)")
+    parser.add_argument("output_file", help="Output CMYK PDF (.pdf) or CMYK TIFF (.tif/.tiff) path")
     parser.add_argument("--bleed-mm", type=float, default=3.0, help="Bleed width in mm (default: 3.0)")
     parser.add_argument("--crop-marks", dest="crop_marks", action="store_true", default=True)
     parser.add_argument("--no-crop-marks", dest="crop_marks", action="store_false")
@@ -341,15 +533,19 @@ def main() -> None:
         help="Print standard region: auto (locale-first), asia, eu, or na",
     )
     parser.add_argument("--icc-profile", default=None, help="Explicit path to CMYK ICC profile")
+    parser.add_argument("--dpi", type=float, default=300.0, help="Raster print DPI when input is an image (default: 300)")
+    parser.add_argument("--target-width-mm", type=float, default=None, help="Optional target trim width in mm for raster input")
+    parser.add_argument(
+        "--bleed-mode",
+        choices=["mirror", "crop"],
+        default="mirror",
+        help="Raster bleed strategy: mirror (extend edges, default) or crop (outer bleed already in image)",
+    )
+    parser.add_argument("--cmyk-tiff", default=None, help="Optional secondary 300 DPI CMYK TIFF output path (raster mode)")
     args = parser.parse_args()
 
-    gs = shutil.which("gs")
-    if not gs:
-        raise SystemExit(
-            "Ghostscript (gs) is required for CMYK PDF/X-1a conversion.\n"
-            "Install on macOS: brew install ghostscript\n"
-            "Install on Ubuntu/Debian: sudo apt-get install -y ghostscript icc-profiles"
-        )
+    is_raster = args.input_file.lower().endswith(RASTER_EXTENSIONS)
+    out_is_tiff = args.output_file.lower().endswith((".tif", ".tiff"))
 
     region = resolve_region(args.region)
     icc = find_icc_profile(args.icc_profile, region)
@@ -359,16 +555,47 @@ def main() -> None:
             "Pass --icc-profile /path/to/JapanColor2001Coated.icc or install icc-profiles."
         )
 
-    w_mm, h_mm = parse_svg_mm(args.input_svg)
+    if is_raster:
+        bled_img, trim_w_mm, trim_h_mm, eff_dpi, _metrics = prepare_raster_for_print(
+            args.input_file,
+            bleed_mm=args.bleed_mm,
+            dpi=args.dpi,
+            target_width_mm=args.target_width_mm,
+            bleed_mode=args.bleed_mode,
+        )
+        if out_is_tiff:
+            export_cmyk_tiff(bled_img, icc, args.output_file, eff_dpi)
+            return
+        if args.cmyk_tiff:
+            export_cmyk_tiff(bled_img, icc, args.cmyk_tiff, eff_dpi)
+
+    gs = shutil.which("gs")
+    if not gs:
+        hint = ""
+        if is_raster:
+            hint = "\nTip: Pass a .tif output path (e.g. poster_cmyk.tif) to export a CMYK TIFF without Ghostscript."
+        raise SystemExit(
+            "Ghostscript (gs) is required for CMYK PDF/X-1a conversion.\n"
+            "Install on macOS: brew install ghostscript\n"
+            "Install on Ubuntu/Debian: sudo apt-get install -y ghostscript icc-profiles" + hint
+        )
+
     with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tf:
         rgb_pdf = tf.name
 
     try:
-        svg_to_rgb_pdf(args.input_svg, rgb_pdf, w_mm, h_mm)
-        subprocess.run(build_gs_command(gs, icc, rgb_pdf, args.output_pdf), check=True)
-        finalize_cmyk_pdf(args.output_pdf, w_mm, h_mm, args.bleed_mm, args.crop_marks, icc_path=icc)
-        preflight_check(args.output_pdf)
-        print(f"Exported CMYK PDF/X-1a: {args.output_pdf} (ICC: {os.path.basename(icc)})")
+        if is_raster:
+            w_mm, h_mm = raster_to_rgb_pdf(
+                bled_img, rgb_pdf, trim_w_mm, trim_h_mm, args.bleed_mm, args.crop_marks
+            )
+        else:
+            w_mm, h_mm = parse_svg_mm(args.input_file)
+            svg_to_rgb_pdf(args.input_file, rgb_pdf, w_mm, h_mm)
+
+        subprocess.run(build_gs_command(gs, icc, rgb_pdf, args.output_file), check=True)
+        finalize_cmyk_pdf(args.output_file, w_mm, h_mm, args.bleed_mm, args.crop_marks, icc_path=icc)
+        preflight_check(args.output_file)
+        print(f"Exported CMYK PDF/X-1a: {args.output_file} (ICC: {os.path.basename(icc)})")
     finally:
         if os.path.exists(rgb_pdf):
             os.unlink(rgb_pdf)

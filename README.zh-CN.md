@@ -39,7 +39,7 @@ AI 图像生成工具（或丢失 `.ai` / `.psd` 原始设计源文件时）手�
 | **QR Code 边缘圆滑化，印出来扫不到** | 独立以 **90° 锐利直角多边形**重建，导出前自动通过 OpenCV 实测解码 |
 | **没留出血裁出白边、缺物理尺寸与裁切线** | 自动写入 300 DPI 物理 `mm` 尺寸、延伸四周满版出血（默认 `3 mm`）并加上独立图层四角裁切线 |
 | **RGB 文件被退件、黑字转成四色黑套印发虚** | 导出 `DeviceCMYK` **PDF/X-1a**（支持亚洲 `JapanColor`／欧洲 `FOGRA39`／北美 `GRACoL`），黑字与 QR 自动规范化为单色 **纯黑 `100% K`**，并通过 `pikepdf` 印前体检 |
-| **描图重影难察觉、写实照片硬转毁图** | 转曲前自动检查重叠、定稿执行双层视觉差异热图把关；纯写实照片主动阻挡、局部照片绝不自动描图 |
+| **描图重影难察觉、写实照片硬转毁图** | 转曲前自动检查重叠、定稿执行双层视觉差异热图把关；纯照片／水彩油画／3D 自动改走**高分辨率位图直印**不强行矢量化，局部照片绝不自动描图 |
 
 在 **Linux** 与 **macOS** 上，一行指令即可产出两份印刷级交付文件：
 1. **`<name>_print_bleed.svg`**：可进 Adobe Illustrator 微调的 100% 全转曲纯矢量文件。
@@ -113,8 +113,8 @@ agy plugin install https://github.com/sylphlin/raster-to-print
 | :--- | :--- | :--- |
 | AI 活动海报、宣传单、信息图、One-Pager、大型易拉宝（如 `2:5`） | ✅ 最适合 | 完整执行 Trace-First 矢量化、满版出血与 CMYK PDF/X-1a 导出 |
 | 丢失 `.ai` / `.psd` 源文件的高分辨率成品图 | ✅ 支持 | 重建可编辑分层 SVG 与印刷用 PDF |
-| 含局部人像／商品实拍图的混合版面 | ⚠️ 询问确认 | 绝不对照片区跑自动描图，先询问嵌入高分辨率原图裁切或改用占位框 |
-| 纯写实摄影、水彩／油画／颗粒笔触插画、写实 3D 渲染 | ❌ 主动阻挡 | 不适合矢量化，主动提醒改以高分辨率 CMYK 位图直接送印 |
+| 含局部人像／商品实拍图的混合版面 | ✅ 混合印前 | 照片区保留原画质高分辨率位图底层绝不自动描图，仅将顶层 Logo、文字与 QR 转为纯矢量 |
+| 纯写实摄影、水彩／油画／颗粒笔触插画、写实 3D 渲染 | ✅ 位图直印 | 不强行矢量化，自动改走 `export_cmyk_pdf.py` 产出含 `3 mm` 镜像出血与 `100% K` 裁切线的 **CMYK PDF/X-1a**（可选 300 DPI CMYK TIFF，并汇报 300/150 DPI 建议最大尺寸） |
 | 低分辨率或经聊天框压缩的缩略图 | ❌ 主动阻挡 | 停下并提示改以 `@文件` 或本地高分辨率原图路径重新输入 |
 
 *(附注：极细小字 `stroke < 2.8 px` 或原图模糊字会自动退回字体转曲；若正文含罕见商用字体，可通过 `--font-dir` 指定品牌字体目录，或用产出的 SVG 进 Illustrator 微调。)*
@@ -152,7 +152,7 @@ flowchart TD
     end
 
     subgraph S4["阶段 4：CMYK PDF/X-1a 转档与体检 (export_cmyk_pdf.py)"]
-        CMYK["Ghostscript PDF/X-1a + pikepdf 自动体检<br/>(PDF 1.3 + DeviceCMYK + 100% K + TrimBox/BleedBox)"]:::stage4Style
+        CMYK["Ghostscript PDF/X-1a + pikepdf 体检 / CMYK TIFF<br/>(支持矢量 SVG 与位图直印 3 mm 镜像出血 + TrimBox/BleedBox)"]:::stage4Style
     end
 
     subgraph Deliverables["最终印刷交付产物"]
@@ -163,6 +163,7 @@ flowchart TD
     IN --> INS
     INS --> LOGO
     INS --> QR
+    INS -. "摄影 / 绘画 / 3D 直印" .-> CMYK
     LOGO --> LAY
     QR --> LAY
     FIN --> OUT_SVG
@@ -191,7 +192,7 @@ raster-to-print/
 │           ├── trace_region.py          # Trace-First 渐变去背、笔画宽度检测、VTracer 与 QR 提取
 │           ├── outline_svg_text.py      # 极小字回退转曲引擎 (--font-dir、4 档字重、textLength)
 │           ├── finalize_svg.py          # 一站式碰撞检查、转曲、出血、双层视觉比对与 QR 把关
-│           └── export_cmyk_pdf.py       # Ghostscript CMYK PDF/X-1a 转档与 Preflight 检查
+│           └── export_cmyk_pdf.py       # CMYK PDF/X-1a（SVG 与位图直印）、CMYK TIFF 与 Preflight 检查
 ├── tests/
 │   └── test_raster_to_print.py  # 切片、Logo 保真度、多语系 CJK 字体与 CMYK PDF 离线单元测试
 ├── LICENSE

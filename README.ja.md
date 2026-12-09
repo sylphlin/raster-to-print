@@ -39,7 +39,7 @@
 | **QR コードの角が丸まり、印刷後に読み取れない** | 独立して **90° シャープな矩形ポリゴン** で再構築し、出力前に OpenCV で読み取り検証を自動実行 |
 | **塗り足し不足で断裁後に白フチが出る・実寸とトンボが欠落** | 300 DPI の物理 `mm` 寸法を設定し、上下左右の塗り足し（デフォルト `3 mm`）と独立レイヤーのコーナートンボを自動付与 |
 | **RGB 入稿で差し戻し、黒文字が 4 色掛け合わせで滲む** | `DeviceCMYK` の **PDF/X-1a**（アジア `JapanColor`／欧州 `FOGRA39`／北米 `GRACoL` 対応）を出力し、黒文字・QR を単色 **純黒 `100% K`** へ正規化して `pikepdf` プリフライトを実施 |
-| **二重描画・ズレの見落とし、全面写真を無理にベクター化して破綻** | アウトライン前にトレース領域と文字の重なりを検出し、2 段階の視覚差分ヒートマップで検証。全面写真は自動ブロックし、部分写真には絶対に自動トレースを実行しません |
+| **二重描画・ズレの見落とし、全面写真を無理にベクター化して破綻** | アウトライン前にトレース領域と文字の重なりを検出し、2 段階の視覚差分ヒートマップで検証。全面写真・絵画・3D は**ダイレクトラスタープリプレス**へ自動切替し、部分写真には絶対に自動トレースを実行しません |
 
 **Linux** と **macOS** の両環境で、1 コマンドから 2 種類の入稿グレード成果物を生成します。
 1. **`<name>_print_bleed.svg`**：Adobe Illustrator で微調整できる 100% アウトライン済み純ベクター SVG。
@@ -113,8 +113,8 @@ agy plugin install https://github.com/sylphlin/raster-to-print
 | :--- | :--- | :--- |
 | AI 生成ポスター、チラシ、インフォグラフィック、1 ページ資料、縦長バナー（例：`2:5`） | ✅ 最適 | Trace-First ベクター化・塗り足し／トンボ付与・CMYK PDF/X-1a 出力をフル実行 |
 | `.ai` / `.psd` 元データを紛失した高解像度完成画像 | ✅ 対応 | レイヤー分けされた編集用 SVG と入稿用 PDF を再構築 |
-| 人物写真や商品写真を一部含む混合レイアウト | ⚠️ 事前確認 | 写真領域には自動トレースを実行せず、高解像度切り抜き埋め込みかプレースホルダー配置かを確認 |
-| 全面実写写真、水彩／油絵／粒状タッチのイラスト、フォトリアル 3D レンダリング | ❌ 自動ブロック | ベクター化に不向きなため処理を停止し、高解像度 CMYK ラスター入稿を案内 |
+| 人物写真や商品写真を一部含む混合レイアウト | ✅ ハイブリッド | 写真領域は高解像度ラスター層のまま保持（自動トレース禁止）し、ロゴ・文字・QR のみ純ベクター化 |
+| 全面実写写真、水彩／油絵／粒状タッチのイラスト、フォトリアル 3D レンダリング | ✅ ラスター直出力 | ベクター化せず `export_cmyk_pdf.py` へ自動切替し、`3 mm` ミラー塗り足し・`100% K` トンボ付き **CMYK PDF/X-1a**（任意で 300 DPI CMYK TIFF、300/150 DPI 推奨最大サイズ算出）を出力 |
 | 低解像度画像またはチャット圧縮されたサムネイル | ❌ 自動ブロック | 処理を停止し、`@ファイル` または高解像度ローカルパスの指定を案内 |
 
 *(補足：極細文字 `stroke < 2.8 px` や元画像が滲んでいる文字はフォントアウトラインへ自動フォールバックします。特殊な商用フォントを使っている場合は `--font-dir` でフォントディレクトリを指定するか、出力された SVG を Illustrator で微調整してください。)*
@@ -152,7 +152,7 @@ flowchart TD
     end
 
     subgraph S4["Stage 4: CMYK PDF/X-1a 出力・プリフライト (export_cmyk_pdf.py)"]
-        CMYK["Ghostscript PDF/X-1a + pikepdf プリフライト<br/>(PDF 1.3 + DeviceCMYK + 100% K + TrimBox/BleedBox)"]:::stage4Style
+        CMYK["Ghostscript PDF/X-1a + pikepdf プリフライト / CMYK TIFF<br/>(ベクター SVG・ラスター直出力 3 mm ミラー塗り足し対応)"]:::stage4Style
     end
 
     subgraph Deliverables["最終印刷成果物"]
@@ -163,6 +163,7 @@ flowchart TD
     IN --> INS
     INS --> LOGO
     INS --> QR
+    INS -. "写真 / 絵画 / 3D 直出力" .-> CMYK
     LOGO --> LAY
     QR --> LAY
     FIN --> OUT_SVG
@@ -191,7 +192,7 @@ raster-to-print/
 │           ├── trace_region.py          # Trace-First グラデ除去・線幅検査・VTracer・QR 抽出
 │           ├── outline_svg_text.py      # 極小文字フォールバック変換 (--font-dir、4 ウェイト、textLength)
 │           ├── finalize_svg.py          # 衝突検査・アウトライン化・塗り足し・2 段階視覚差分・QR 検証
-│           └── export_cmyk_pdf.py       # Ghostscript CMYK PDF/X-1a 出力と pikepdf プリフライト
+│           └── export_cmyk_pdf.py       # CMYK PDF/X-1a (SVG・ラスター直出力)、CMYK TIFF・プリフライト
 ├── tests/
 │   └── test_raster_to_print.py  # タイル分割・ロゴ忠実度・CJK フォント・CMYK PDF オフライン単体テスト
 ├── LICENSE

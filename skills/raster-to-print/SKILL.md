@@ -26,9 +26,10 @@ uv run --with pillow --with numpy --with opencv-python-headless \
 ```
 
 - **Downscaled Upload Guard**: If the image was downscaled by a chat upload (blurry small text or unreadable QR code), stop and ask the user for `@file` or the local path to the high-resolution original.
-- **Photographic Content Guard (Visual Judgment)**:
-  - **Full photographic poster / continuous-tone photo**: Stop immediately and inform the user that photographic images are not suitable for raster-to-vector print conversion.
-  - **Mixed layout (vector layout with local portrait or product photo)**: NEVER trace local photos with `vtracer`. Inform the user and ask whether to embed the high-resolution raster crop (noting effective DPI at print size) or abort/replace it.
+- **3-Track Content Routing (Visual Judgment)**:
+  - **Track A — Vector Graphic / Poster / Infographic / Logo**: Proceed through Steps 2–5 (Trace-First vector SVG + CMYK PDF/X-1a).
+  - **Track B — Pure Photograph / Watercolor / Oil Painting / Photorealistic 3D Render**: Do **NOT** trace or vectorize. Briefly tell the user that continuous-tone artwork prints best as direct raster prepress, and jump straight to **Step 5 (Direct Raster Prepress)** via `export_cmyk_pdf.py` (adds `3 mm` mirror-edge bleed, vector `100% K` crop marks, `TrimBox`/`BleedBox`, regional CMYK PDF/X-1a, optional 300 DPI CMYK TIFF, and reports exact max print sizes at 300/150 DPI). Stop and warn only if effective resolution is `< 150 DPI` at the requested print size.
+  - **Track C — Mixed Layout (Photo Background or Local Portrait + Crisp Logo/Text/QR)**: NEVER trace photographic regions with `vtracer`. Keep photos as untouched high-resolution embedded raster layers while tracing/outlining crisp logos, headlines, and QR codes on top, then export unified CMYK PDF/X-1a.
 
 ### Step 2: Trace-First Foreground Extraction (Logos, Typography & QR Codes)
 
@@ -71,7 +72,7 @@ uv run --with fonttools --with uharfbuzz --with resvg-py --with pillow --with nu
 
 ### Step 5: Export CMYK PDF/X-1a & Preflight (`export_cmyk_pdf.py`)
 
-Only after Step 4 passes visual and QR verification, export the CMYK PDF/X-1a file (`PDF 1.3`, `100% K` pure-black normalization, `TrimBox`/`BleedBox`, and `pikepdf` preflight):
+For **Track A/C (Vector / Hybrid SVG)**, run `export_cmyk_pdf.py` only after Step 4 passes visual and QR verification:
 
 ```bash
 uv run --with pikepdf \
@@ -81,5 +82,15 @@ uv run --with pikepdf \
   --bleed-mm 3 --crop-marks --region auto
 ```
 
+For **Track B (Direct Raster Prepress — Photos, Watercolors, Oil Paintings, 3D Renders)**, pass the high-resolution raster image directly (no Chrome/SVG needed; supports `--target-width-mm`, `--bleed-mode mirror|crop`, and optional `--cmyk-tiff` or `.tif` output when Ghostscript is absent):
+
+```bash
+uv run --with pikepdf --with pillow --with numpy \
+  python3 ~/.gemini/config/plugins/raster-to-print/skills/raster-to-print/scripts/export_cmyk_pdf.py \
+  /path/to/artwork_highres.png \
+  /path/to/artwork_print_cmyk.pdf \
+  --bleed-mm 3 --bleed-mode mirror --crop-marks --region auto
+```
+
 - `--region auto` uses OS locale first (so traveling users keep their home standard: Asia `JapanColor`, EU `FOGRA39`, NA `GRACoL`) and warns if locale and timezone differ. Override with `--region asia|eu|na` or `--icc-profile`.
-- Deliver both `<stem>_print_bleed.svg` (for Illustrator edits) and `<stem>_print_cmyk.pdf` (for press production).
+- Deliver `<stem>_print_bleed.svg` + `<stem>_print_cmyk.pdf` for Vector/Hybrid layouts, or `<stem>_print_cmyk.pdf` (plus optional CMYK TIFF and 300/150 DPI print-size report) for Direct Raster Prepress.

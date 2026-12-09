@@ -39,7 +39,7 @@
 | **QR 코드 모서리가 둥글어져 인쇄 후 스캔 불가** | **90° 직각 폴리곤**으로 별도 재구성하고 내보내기 전 OpenCV로 스캔 가능 여부를 자동 검증 |
 | **도련 부족으로 재단 후 흰 테두리 발생·실제 치수 및 재단선 누락** | 300 DPI 물리 `mm` 규격 기록, 사방 도련(기본 `3 mm`) 자동 확장 및 별도 레이어 코너 재단선 추가 |
 | **RGB 파일 반려·검은 글자가 4도 검정으로 번짐** | `DeviceCMYK` **PDF/X-1a**(아시아 `JapanColor`／유럽 `FOGRA39`／북미 `GRACoL` 지원) 출력, 검은 텍스트·QR을 단색 **순흑 `100% K`**로 정규화 및 `pikepdf` 프리플라이트 수행 |
-| **이중 겹침·위치 틀어짐 누락, 실사 사진 강제 벡터화로 품질 저하** | 아웃라인 전 트레이싱-텍스트 겹침 검사 및 2단계 시각 차이 히트맵 검증 수행. 전체 실사 사진은 즉시 차단하고 부분 사진은 절대 자동 트레이싱하지 않음 |
+| **이중 겹침·위치 틀어짐 누락, 실사 사진 강제 벡터화로 품질 저하** | 아웃라인 전 트레이싱-텍스트 겹침 검사 및 2단계 시각 차이 히트맵 검증 수행. 전체 실사 사진·회화·3D는 **다이렉트 래스터 프리프레스**로 자동 전환하고 부분 사진은 절대 자동 트레이싱하지 않음 |
 
 **Linux**와 **macOS** 모두에서 한 줄 명령으로 두 가지 인쇄용 산출물을 생성합니다.
 1. **`<name>_print_bleed.svg`**: Adobe Illustrator에서 세부 수정할 수 있는 100% 윤곽선 순수 벡터 SVG.
@@ -113,8 +113,8 @@ agy plugin install https://github.com/sylphlin/raster-to-print
 | :--- | :--- | :--- |
 | AI 생성 포스터, 전단지, 인포그래픽, 원페이저, 대형 세로 배너(예: `2:5`) | ✅ 최적 | Trace-First 벡터화, 도련·재단선 및 CMYK PDF/X-1a 전체 파이프라인 실행 |
 | `.ai` / `.psd` 원본을 분실한 고해상도 완성 이미지 | ✅ 지원 | 편집 가능한 레이어 SVG 및 인쇄용 PDF 재구성 |
-| 인물 사진·제품 실사 사진이 일부 포함된 혼합 레이아웃 | ⚠️ 사전 확인 | 사진 영역은 절대 자동 트레이싱하지 않고, 고해상도 원본 크롭 삽입 또는 자리표시자 대체 여부 확인 |
-| 순수 실사 사진, 수채화·유화·질감 일러스트, 실사형 3D 렌더링 | ❌ 자동 차단 | 벡터화에 부적합하므로 작업을 중단하고 고해상도 CMYK 래스터 인쇄를 권장 |
+| 인물 사진·제품 실사 사진이 일부 포함된 혼합 레이아웃 | ✅ 하이브리드 | 사진 영역은 자동 트레이싱 없이 고해상도 래스터 레이어로 유지하고 로고·텍스트·QR만 순수 벡터화 |
+| 순수 실사 사진, 수채화·유화·질감 일러스트, 실사형 3D 렌더링 | ✅ 래스터 직출력 | 벡터화 없이 `export_cmyk_pdf.py`로 자동 분기하여 `3 mm` 미러 도련·`100% K` 재단선 포함 **CMYK PDF/X-1a**(선택형 300 DPI CMYK TIFF 및 300/150 DPI 권장 크기 안내) 생성 |
 | 저해상도 또는 채팅창에서 압축된 썸네일 이미지 | ❌ 자동 차단 | 중단 후 `@파일` 또는 로컬 고해상도 원본 경로 재입력을 안내 |
 
 *(참고: 초소형 글자 `stroke < 2.8 px` 또는 원본이 흐린 텍스트는 폰트 윤곽선 변환으로 자동 폴백됩니다. 특수 상용 서체를 쓴 본문은 `--font-dir`로 브랜드 폰트 폴더를 지정하거나, 출력된 SVG를 Illustrator에서 미세 조정하세요.)*
@@ -152,7 +152,7 @@ flowchart TD
     end
 
     subgraph S4["Stage 4: CMYK PDF/X-1a 내보내기 및 프리플라이트 (export_cmyk_pdf.py)"]
-        CMYK["Ghostscript PDF/X-1a + pikepdf 프리플라이트<br/>(PDF 1.3 + DeviceCMYK + 100% K + TrimBox/BleedBox)"]:::stage4Style
+        CMYK["Ghostscript PDF/X-1a + pikepdf 프리플라이트 / CMYK TIFF<br/>(벡터 SVG·래스터 직출력 3 mm 미러 도련 + TrimBox/BleedBox)"]:::stage4Style
     end
 
     subgraph Deliverables["최종 인쇄 산출물"]
@@ -163,6 +163,7 @@ flowchart TD
     IN --> INS
     INS --> LOGO
     INS --> QR
+    INS -. "사진 / 회화 / 3D 직출력" .-> CMYK
     LOGO --> LAY
     QR --> LAY
     FIN --> OUT_SVG
@@ -191,7 +192,7 @@ raster-to-print/
 │           ├── trace_region.py          # Trace-First 그라데이션 제거, 획 두께 검사, VTracer 및 QR 추출
 │           ├── outline_svg_text.py      # 초소형 글자 폴백 엔진 (--font-dir, 4단계 굵기, textLength)
 │           ├── finalize_svg.py          # 원패스 겹침 검사, 아웃라인, 도련, 2단계 시각 차이 및 QR 검증
-│           └── export_cmyk_pdf.py       # Ghostscript CMYK PDF/X-1a 내보내기 및 pikepdf 프리플라이트
+│           └── export_cmyk_pdf.py       # CMYK PDF/X-1a(SVG·래스터 직출력), CMYK TIFF 및 프리플라이트
 ├── tests/
 │   └── test_raster_to_print.py  # 타일 분할, 로고 충실도, 다국어 CJK 폰트 및 CMYK PDF 오프라인 단위 테스트
 ├── LICENSE

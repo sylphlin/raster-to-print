@@ -39,7 +39,7 @@ AI image generators—and exported graphics where the original `.ai` / `.psd` so
 | **QR code corners round off and fail to scan in print** | Rebuilt independently as **sharp 90° polygons** and verified scannable via OpenCV before export |
 | **White trim edges from missing bleed, wrong physical dimensions** | Writes 300 DPI physical `mm` dimensions, extends full bleed on all 4 sides (default `3 mm`), and adds corner crop marks on a dedicated layer |
 | **RGB rejections or fuzzy 4-color rich black on small black text** | Exports `DeviceCMYK` **PDF/X-1a** (Asia `JapanColor`, EU `FOGRA39`, NA `GRACoL`), normalizes black text & QR codes to single-channel **100% K pure black**, and runs `pikepdf` preflight |
-| **Unnoticed ghosted text or ruined photographic prints** | Checks traced-vs-text overlaps before outlining, runs a two-tier visual diff heatmap gate, blocks full photographs upfront, and never auto-traces local photos |
+| **Unnoticed ghosted text or ruined photographic prints** | Checks traced-vs-text overlaps before outlining, runs a two-tier visual diff heatmap gate, routes full photos/paintings/3D renders to **Direct Raster Prepress** (no vector distortion), and never auto-traces local photos |
 
 On both **Linux** and **macOS**, one command produces two print-grade deliverables:
 1. **`<name>_print_bleed.svg`**: 100% outlined pure-vector print file ready for fine-tuning in Adobe Illustrator.
@@ -113,8 +113,8 @@ agy plugin install https://github.com/sylphlin/raster-to-print
 | :--- | :--- | :--- |
 | AI-generated event posters, flyers, infographics, one-pagers, tall roll-up banners (e.g., `2:5`) | ✅ Best | Full Trace-First vectorization, bleed/crop marks, and CMYK PDF/X-1a export |
 | High-resolution exports missing `.ai` / `.psd` source files | ✅ Supported | Rebuilds editable layered SVG and press-ready PDF |
-| Mixed layouts with local portraits or product photos | ⚠️ Prompt | Never auto-traces photo areas; pauses to ask whether to embed high-res crops or use placeholders |
-| Pure photorealistic photos, watercolor/oil/grainy illustrations, photorealistic 3D renders | ❌ Blocked | Unsuitable for vectorization; stops upfront and recommends high-res CMYK raster printing |
+| Mixed layouts with local portraits or product photos | ✅ Hybrid | Keeps photo regions as untouched high-resolution embedded raster layers beneath pure-vector logos, text, and QR codes |
+| Pure photorealistic photos, watercolor/oil/grainy illustrations, photorealistic 3D renders | ✅ Direct Raster | Skips vectorization and exports press-ready **CMYK PDF/X-1a** (with `3 mm` mirror-edge bleed, `100% K` crop marks, optional 300 DPI CMYK TIFF, and 300/150 DPI max size check) |
 | Low-resolution or chat-compressed thumbnails | ❌ Blocked | Stops and prompts for `@file` or the local path to the high-resolution original |
 
 *(Note: Ultra-thin micro-copy `stroke < 2.8 px` or blurred source text falls back to font outlining. If your layout uses rare commercial fonts, pass a custom font directory via `--font-dir` or fine-tune the delivered SVG in Illustrator.)*
@@ -152,7 +152,7 @@ flowchart TD
     end
 
     subgraph S4["Stage 4: CMYK PDF/X-1a & Preflight (export_cmyk_pdf.py)"]
-        CMYK["Ghostscript PDF/X-1a + pikepdf Preflight<br/>(PDF 1.3 + DeviceCMYK + 100% K + TrimBox/BleedBox)"]:::stage4Style
+        CMYK["Ghostscript PDF/X-1a + pikepdf Preflight / CMYK TIFF<br/>(Vector SVG or Direct Raster w/ 3 mm Mirror Bleed + TrimBox/BleedBox)"]:::stage4Style
     end
 
     subgraph Deliverables["Final Print Deliverables"]
@@ -163,6 +163,7 @@ flowchart TD
     IN --> INS
     INS --> LOGO
     INS --> QR
+    INS -. "Photo / Painting / 3D" .-> CMYK
     LOGO --> LAY
     QR --> LAY
     FIN --> OUT_SVG
@@ -191,7 +192,7 @@ raster-to-print/
 │           ├── trace_region.py          # Trace-first gradient removal, stroke-width gate, VTracer & QR paths
 │           ├── outline_svg_text.py      # Micro-text fallback engine (brand --font-dir, 4 weights, textLength)
 │           ├── finalize_svg.py          # One-pass overlap check, outline, bleed, 2-tier visual diff & QR gate
-│           └── export_cmyk_pdf.py       # Ghostscript CMYK PDF/X-1a export and pikepdf preflight
+│           └── export_cmyk_pdf.py       # CMYK PDF/X-1a (SVG & Direct Raster Prepress), CMYK TIFF & preflight
 ├── tests/
 │   └── test_raster_to_print.py  # Offline unit tests for tiling, logo fidelity, CJK fonts, and CMYK PDF
 ├── LICENSE
