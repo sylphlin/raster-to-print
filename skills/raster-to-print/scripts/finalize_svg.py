@@ -482,6 +482,8 @@ def main() -> None:
     parser.add_argument("--diff-out", default=None, help="Optional explicit path for 3-panel visual diff PNG")
     parser.add_argument("--cjk-font", default=None, help="Optional explicit CJK font path")
     parser.add_argument("--latin-font", default=None, help="Optional explicit Latin font path")
+    parser.add_argument("--font-dir", default=None, help="Optional brand font directory for fallback text")
+    parser.add_argument("--font-style", choices=["sans", "serif"], default="sans", help="Fallback text style (sans/serif)")
     args = parser.parse_args()
 
     stem = args.out_prefix or re.sub(r"(_raw|_print)?\.svg$", "", args.input_svg)
@@ -495,9 +497,9 @@ def main() -> None:
     for warn in check_traced_text_overlaps(raw_svg):
         print(warn)
 
-    # 2. Outline all <text> elements (multi-script CJK coverage aware)
+    # 2. Outline any fallback <text> elements (brand font-dir + multi-script CJK coverage aware)
     cjk_reg, cjk_bold, latin_reg, latin_bold = outline_svg_text.resolve_fonts_for_svg(
-        raw_svg, args.cjk_font, args.latin_font
+        raw_svg, args.cjk_font, args.latin_font, font_dir=args.font_dir, font_style=args.font_style
     )
 
     outline_svg_text.outline_svg(args.input_svg, outlined_svg, cjk_reg, cjk_bold, latin_reg, latin_bold)

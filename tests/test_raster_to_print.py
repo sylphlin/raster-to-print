@@ -111,8 +111,9 @@ class TestLogoFidelityAndSupersampling(unittest.TestCase):
         crop = self._render_svg_to_image(svg, w, h)
 
         # Ensure opaque-white RGBA PNG does not invert the background into foreground
-        fg_mask, _bg_rgb, _thr, is_trans = trace_region.extract_bg_and_mask(crop)
+        fg_mask, _bg_rgb, _thr, is_trans, is_grad = trace_region.extract_bg_and_mask(crop)
         self.assertFalse(is_trans)
+        self.assertFalse(is_grad)
         self.assertLess(float(fg_mask.mean()), 0.25)
 
         stderr_buf = io.StringIO()
@@ -122,13 +123,61 @@ class TestLogoFidelityAndSupersampling(unittest.TestCase):
         self.assertTrue(traced_g.startswith('<g transform="translate(20,10) scale(0.2500)">'))
         self.assertIn("[Logo Fidelity PASS]", stderr_buf.getvalue())
 
-        _mask, bg_rgb, thr, is_trans = trace_region.extract_bg_and_mask(crop)
-        metrics = trace_region.verify_trace_fidelity(crop, traced_g, 20, 10, bg_rgb, thr, is_trans)
+        _mask, bg_rgb, thr, is_trans, is_grad = trace_region.extract_bg_and_mask(crop)
+        metrics = trace_region.verify_trace_fidelity(crop, traced_g, 20, 10, bg_rgb, thr, is_trans, is_grad)
         self.assertIsNotNone(metrics)
         assert metrics is not None
         self.assertGreaterEqual(float(metrics["iou"]), 0.90)
         self.assertGreaterEqual(float(metrics["area_ratio"]), 0.92)
         self.assertLessEqual(float(metrics["area_ratio"]), 1.08)
+
+    def test_gradient_background_text_extraction_and_thin_stroke_warning(self) -> None:
+        # 1. White geometric shapes/text over a strong diagonal blue gradient
+        w, h = 360, 120
+        grad_svg = (
+            f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}">'
+            '<defs><linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">'
+            '<stop offset="0%" stop-color="#0b1f4b"/><stop offset="100%" stop-color="#3b82f6"/>'
+            "</linearGradient></defs>"
+            f'<rect x="0" y="0" width="{w}" height="{h}" fill="url(#bg)"/>'
+            '<g fill="none" stroke="#ffffff" stroke-width="8" stroke-linecap="round">'
+            '<circle cx="70" cy="60" r="28"/>'
+            '<path d="M130,88 L130,32 L170,88 L170,32"/>'
+            '<path d="M210,32 L210,88 M210,60 L250,60 M210,32 L255,32 M210,88 L255,88"/>'
+            '<circle cx="305" cy="60" r="28"/>'
+            "</g></svg>"
+        )
+        grad_crop = self._render_svg_to_image(grad_svg, w, h)
+        _fg, bg_rgb, thr, is_trans, is_grad = trace_region.extract_bg_and_mask(grad_crop)
+        self.assertFalse(is_trans)
+        self.assertTrue(is_grad)
+
+        stderr_buf = io.StringIO()
+        with contextlib.redirect_stderr(stderr_buf):
+            traced_g = trace_region.trace_vtracer(grad_crop, offset_x=0, offset_y=0, max_colors=4)
+        self.assertIn("[Logo Fidelity PASS]", stderr_buf.getvalue())
+        self.assertIn("bg=grad", stderr_buf.getvalue())
+        self.assertNotIn("[Traceability WARN]", stderr_buf.getvalue())
+
+        metrics = trace_region.verify_trace_fidelity(grad_crop, traced_g, 0, 0, bg_rgb, thr, is_trans, is_grad)
+        self.assertIsNotNone(metrics)
+        assert metrics is not None
+        self.assertGreaterEqual(float(metrics["iou"]), 0.90)
+
+        # 2. Ultra-thin 1.5px strokes trigger [Traceability WARN] (< 2.8px)
+        thin_svg = (
+            '<svg xmlns="http://www.w3.org/2000/svg" width="220" height="60" viewBox="0 0 220 60">'
+            '<rect x="0" y="0" width="220" height="60" fill="#ffffff"/>'
+            '<g fill="none" stroke="#222222" stroke-width="1.5">'
+            '<circle cx="40" cy="30" r="14"/><path d="M75,44 L75,16 L95,44 L95,16"/>'
+            '<path d="M115,16 L115,44 M115,30 L135,30 M115,16 L138,16 M115,44 L138,44"/>'
+            "</g></svg>"
+        )
+        thin_crop = self._render_svg_to_image(thin_svg, 220, 60)
+        thin_err = io.StringIO()
+        with contextlib.redirect_stderr(thin_err):
+            trace_region.trace_vtracer(thin_crop, offset_x=0, offset_y=0, max_colors=4)
+        self.assertIn("[Traceability WARN]", thin_err.getvalue())
 
     def test_transparent_rgba_logo_and_pastel_preservation(self) -> None:
         # Transparent background logo uses alpha mask cleanly
@@ -140,7 +189,7 @@ class TestLogoFidelityAndSupersampling(unittest.TestCase):
             "</svg>"
         )
         trans_crop = self._render_svg_to_image(trans_svg, w, h)
-        fg_mask, _bg, _thr, is_trans = trace_region.extract_bg_and_mask(trans_crop)
+        fg_mask, _bg, _thr, is_trans, _is_grad = trace_region.extract_bg_and_mask(trans_crop)
         self.assertTrue(is_trans)
         self.assertGreater(float(fg_mask.mean()), 0.10)
 
@@ -153,7 +202,7 @@ class TestLogoFidelityAndSupersampling(unittest.TestCase):
             "</svg>"
         )
         pastel_crop = self._render_svg_to_image(pastel_svg, w, h)
-        p_mask, _p_bg, _p_thr, p_trans = trace_region.extract_bg_and_mask(pastel_crop)
+        p_mask, _p_bg, _p_thr, p_trans, _p_grad = trace_region.extract_bg_and_mask(pastel_crop)
         self.assertFalse(p_trans)
         # Center pixel of the light pastel cyan box (x=140, y=60) must remain foreground
         self.assertTrue(bool(p_mask[60, 140]))
@@ -167,11 +216,11 @@ class TestLogoFidelityAndSupersampling(unittest.TestCase):
             "</svg>"
         )
         orig_img = self._render_svg_to_image(orig_svg, w, h)
-        _mask, bg_rgb, thr, is_trans = trace_region.extract_bg_and_mask(orig_img)
+        _mask, bg_rgb, thr, is_trans, is_grad = trace_region.extract_bg_and_mask(orig_img)
 
         # Deliberately corrupted trace: huge gray box covering almost the whole canvas
         bad_g = '<g transform="translate(0,0)"><path d="M5,5 L235,5 L235,115 L5,115 Z" fill="#555555"/></g>'
-        metrics = trace_region.verify_trace_fidelity(orig_img, bad_g, 0, 0, bg_rgb, thr, is_trans)
+        metrics = trace_region.verify_trace_fidelity(orig_img, bad_g, 0, 0, bg_rgb, thr, is_trans, is_grad)
         self.assertIsNotNone(metrics)
         assert metrics is not None
         self.assertFalse(bool(metrics["passed"]))
@@ -301,6 +350,63 @@ class TestMultiScriptCJKFontResolution(unittest.TestCase):
         self.assertEqual(cjk_bold, "/usr/share/fonts/Roboto-Bold.ttf")
         self.assertEqual(latin_reg, "/usr/share/fonts/Roboto-Regular.ttf")
         self.assertEqual(latin_bold, "/usr/share/fonts/Roboto-Bold.ttf")
+
+    def test_brand_font_dir_and_serif_style_and_weights(self) -> None:
+        self.assertEqual(outline_svg_text.parse_weight("light"), 300)
+        self.assertEqual(outline_svg_text.parse_weight("medium"), 500)
+        self.assertEqual(outline_svg_text.parse_weight("bold"), 700)
+        self.assertIn("NotoSerifCJKtc-Regular", outline_svg_text.get_cjk_patterns("tc", bold=False, style="serif"))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            brand_reg = os.path.join(tmp, "AcmeBrand-Regular.otf")
+            brand_bold = os.path.join(tmp, "AcmeBrand-Bold.otf")
+            for p in (brand_reg, brand_bold):
+                with open(p, "wb") as f:
+                    f.write(b"FAKEFONT")
+
+            sys_candidates = ["/usr/share/fonts/Roboto-Regular.ttf", "/usr/share/fonts/Roboto-Bold.ttf"]
+            svg = "<svg><text>Acme Print Test</text></svg>"
+            with mock.patch.object(outline_svg_text, "font_coverage_ratio", return_value=0.0):
+                _cr, _cb, latin_reg, latin_bold = outline_svg_text.resolve_fonts_for_svg(
+                    svg, candidates=sys_candidates, font_dir=tmp
+                )
+            self.assertEqual(latin_reg, brand_reg)
+            self.assertEqual(latin_bold, brand_bold)
+
+    def test_text_length_calibrates_outlined_line_width(self) -> None:
+        # Use any real system font available locally to verify textLength widens the outlined path cleanly
+        candidates = outline_svg_text.collect_font_files()
+        latin = outline_svg_text.find_system_font(candidates, outline_svg_text.PREFERRED_LATIN_PATTERNS)
+        if not latin:
+            self.skipTest("No local Latin font available")
+
+        svg_natural = '<svg viewBox="0 0 800 120"><text x="40" y="80" font-size="40">PRINT TEST</text></svg>'
+        svg_stretched = (
+            '<svg viewBox="0 0 800 120"><text x="40" y="80" font-size="40" textLength="320">PRINT TEST</text></svg>'
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            p1_in, p1_out = os.path.join(tmp, "n.svg"), os.path.join(tmp, "n_out.svg")
+            p2_in, p2_out = os.path.join(tmp, "s.svg"), os.path.join(tmp, "s_out.svg")
+            with open(p1_in, "w", encoding="utf-8") as f:
+                f.write(svg_natural)
+            with open(p2_in, "w", encoding="utf-8") as f:
+                f.write(svg_stretched)
+            with contextlib.redirect_stdout(io.StringIO()):
+                outline_svg_text.outline_svg(p1_in, p1_out, latin, latin, latin, latin)
+                outline_svg_text.outline_svg(p2_in, p2_out, latin, latin, latin, latin)
+            with open(p1_out, encoding="utf-8") as f:
+                d1 = f.read()
+            with open(p2_out, encoding="utf-8") as f:
+                d2 = f.read()
+
+        m1 = finalize_svg._svg_path_bbox(d1.split('d="')[1].split('"')[0])
+        m2 = finalize_svg._svg_path_bbox(d2.split('d="')[1].split('"')[0])
+        self.assertIsNotNone(m1)
+        self.assertIsNotNone(m2)
+        assert m1 is not None and m2 is not None
+        w1 = m1[2] - m1[0]
+        w2 = m2[2] - m2[0]
+        self.assertGreater(w2, w1 + 30.0)
 
 
 class TestCMYKPdfLinuxFixes(unittest.TestCase):

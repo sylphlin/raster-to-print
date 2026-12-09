@@ -30,13 +30,18 @@ uv run --with pillow --with numpy --with opencv-python-headless \
   - **Full photographic poster / continuous-tone photo**: Stop immediately and inform the user that photographic images are not suitable for raster-to-vector print conversion.
   - **Mixed layout (vector layout with local portrait or product photo)**: NEVER trace local photos with `vtracer`. Inform the user and ask whether to embed the high-resolution raster crop (noting effective DPI at print size) or abort/replace it.
 
-### Step 2: Trace Custom Logos and QR Codes (Never Use Fonts for Logos)
+### Step 2: Trace-First Foreground Extraction (Logos, Typography & QR Codes)
 
-- **Strict Rule**: NEVER recreate any company logo, partner wordmark, or brand badge using `<text>` or system fonts. Embed client-supplied vector files when available, or trace directly from the high-resolution source using `scripts/trace_region.py`.
-- Leave 40–60 px margin around bounding boxes so ascenders (`b`, `d`, `h`, `l`) and descenders (`g`, `p`, `q`, `y`) are never clipped.
-- Use `--mode vtracer --colors 8` for single-color or multi-color logos (automatic 50% contrast thresholding, 2×/4× sub-pixel supersampling, stacked splines, and `resvg-py` mathematical fidelity verification).
-- Use `--mode dark` (straight polygons, no `--smooth`) for QR code modules so corners stay 90° crisp.
-- Check `[Logo Fidelity PASS|FAIL]` on `stderr` (stdout remains pure `<g>` SVG markup). Resolve any `[Logo Fidelity FAIL]` before proceeding (inspect the saved 3-panel diff image when needed).
+Use an **Optical 3-Tier Strategy** to minimize font dependency and preserve exact brand typography, kerning, and line spacing:
+
+1. **Backgrounds & Smooth Gradients**: Reconstruct solid backgrounds, cards, and smooth gradients as native SVG `<rect>` / `<linearGradient>` elements in Step 3 so gradients print without banding and extend cleanly into `3 mm` bleed.
+2. **Trace-First Foreground (Default for Logos, Icons, Headlines & Crisp Text)**:
+   - Trace **all** brand logos, partner marks, icons, headlines, subheadings, labels, and crisp body text directly with `scripts/trace_region.py --mode vtracer --colors 8` (automatically removes flat or linear-gradient backgrounds, applies `2×`/`4×` sub-pixel supersampling, measures physical `stroke_px`, and runs `resvg-py` fidelity verification).
+   - Leave 40–60 px margin around bounding boxes so ascenders (`b`, `d`, `h`, `l`) and descenders (`g`, `p`, `q`, `y`) are never clipped.
+   - Keep the traced `<g>` whenever `stderr` reports `[Logo Fidelity PASS]` and `stroke >= 2.8px` (zero font dependency).
+   - Use `--mode dark` (straight polygons, no `--smooth`) for QR code modules so corners stay 90° crisp.
+3. **Font Outlining Fallback (Last Resort Only for Micro / Blurry / AI-Glitched Text)**:
+   - Fall back to `<text>` in Step 3 **ONLY** when `trace_region.py` emits `[Traceability WARN]` (`stroke < 2.8px`), `[Logo Fidelity FAIL]`, or when tiny source text is blurred or contains AI-generated glyph artifacts that require clean re-typesetting. NEVER use `<text>` for brand logos or wordmarks.
 
 ```bash
 uv run --with pillow --with numpy --with scikit-image --with vtracer --with resvg-py \
@@ -48,11 +53,12 @@ uv run --with pillow --with numpy --with scikit-image --with vtracer --with resv
 
 1. Set `viewBox="0 0 <W> <H>"` and 300 DPI physical dimensions (`width_mm = W / 300 * 25.4`, `height_mm = H / 300 * 25.4`).
 2. Group elements into named `<g id="layer-...">` layers (`layer-background`, `layer-header`, `layer-hero`, `layer-cards`, `layer-footer`, `layer-qr-code`).
-3. Keep multi-color headlines in a single `<text>` with `<tspan>` children so glyphs never overlap.
+3. Embed all traced `<g>` foreground groups from Step 2 over native SVG solid/gradient backgrounds.
+4. For any last-resort micro-text fallback `<text>` elements, match font weight (`300`/`400`/`500`/`700`), keep multi-color lines in a single `<text>` with `<tspan>` children, and set `textLength` to lock exact original line widths.
 
 ### Step 4: Finalize SVG & Visual / QR Gate (`finalize_svg.py`)
 
-Run `scripts/finalize_svg.py` with `--source-image` to check traced-group vs. text bounding-box overlaps, outline all text (`0` `<text>` remaining), extend full-bleed background (`--bleed-mm 3`), add corner crop marks (`--crop-marks` default), render a browser-free `resvg-py` preview PNG plus adaptive 2D whitespace-aligned tiles (`<stem>_preview_tile_r*_c*.png`), run two-tier visual diff verification against the source image, and verify QR code decoding in a single pass:
+Run `scripts/finalize_svg.py` with `--source-image` to check traced-group vs. text bounding-box overlaps, outline any fallback `<text>` elements (`0` `<text>` remaining; pass `--font-dir` for brand fonts and `--font-style sans|serif`), extend full-bleed background (`--bleed-mm 3`), add corner crop marks (`--crop-marks` default), render a browser-free `resvg-py` preview PNG plus adaptive 2D whitespace-aligned tiles (`<stem>_preview_tile_r*_c*.png`), run two-tier visual diff verification against the source image, and verify QR code decoding in a single pass:
 
 ```bash
 uv run --with fonttools --with uharfbuzz --with resvg-py --with pillow --with numpy --with opencv-python-headless \
