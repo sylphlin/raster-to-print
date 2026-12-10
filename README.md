@@ -121,6 +121,27 @@ agy plugin install https://github.com/sylphlin/raster-to-print
 
 ---
 
+## How `raster-to-print` Compares to Gemini Nano Banana 3 Native SVG
+
+### Which One Should I Use?
+
+- **Use Gemini Nano Banana 3**: For **0-to-1 creative exploration**, generating brand-new artwork, or producing lightweight vector graphics for screens and slide decks.
+- **Use `raster-to-print`**: When you **already have finished raster artwork** and need faithful shape and layout preservation, an Illustrator-ready pure outlined vector SVG, or a press-ready CMYK PDF/X-1a.
+
+### Key Differences
+
+Converting an existing raster poster to SVG directly with Nano Banana 3 often runs into embedded downscaled raster patches (non-pure vector), logo distortion or text substitution, typeface drift, single-turn output token limits on dense layouts, un-outlined text, and missing commercial prepress specs:
+
+| Dimension | Gemini Nano Banana 3 (Native SVG / 8K) | `raster-to-print` |
+| :--- | :--- | :--- |
+| **Best Stage** | **0-to-1 creative generation**: Designing new concepts from scratch or creating lightweight vectors for web and slides | **Productionizing existing artwork**: Converting finished raster graphics (AI outputs or lost source files) into print-grade vectors and press files |
+| **Vector Purity (PNG to SVG)** | **Hybrid raster patches (pseudo-vector)**: When converting an existing PNG to SVG, complex icons, illustrations, or QR codes are heavily downscaled into base64 PNG `<image>` embeds masked via `<clipPath>` (often duplicated across elements, inflating file size), yielding a vector shell with downscaled raster cutouts | **100% pure vector paths**: Logos, icons, headlines, and sharp 90° QR codes in graphic layouts are converted entirely into real vector `<path>` elements with **0 embedded raster `<image>` tags** (only mixed layouts with real photographs intentionally preserve original-resolution photo layers), keeping files clean with no duplicated raster patches |
+| **Logo & Type Fidelity** | **Logos distort or turn into live text**: Single-turn path regeneration can warp complex or custom logos, and brand wordmarks may be replaced with generic `<text>`.<br>**Typeface drift**: Rendering depends on font files; even with custom font support, you often lack the original designer's font files (or AI-generated lettering has no matching font), causing visible style mismatches | **Pixel-accurate logo tracing**: Trace-First strategy traces brand logos and wordmarks straight from source pixels with re-render fidelity checks to preserve exact geometry.<br>**Faithful lettering without original fonts**: Crisp text (`>= 2.8 px`) is traced directly to preserve exact letterforms and kerning; only ultra-thin micro-text falls back to font reconstruction |
+| **Complex Posters & Large Formats** | **Bounded by single-turn output tokens**: Model output is capped per turn (currently 65k output tokens), so dense multi-element posters cannot be emitted entirely as pure vector and risk truncation, missing copy, or fallback to raster patches.<br>**Bounded large-format resolution**: Embedded downscaled raster patches pixelate when enlarged; pure raster output is also capped (currently 8K; at 3:4 `7,008 × 9,344 px`, that is roughly `59 × 79 cm` at 300 DPI, just shy of A1, and `119 × 158 cm` at 150 DPI, near 2A0, which still falls short for 3 to 6 m stage backdrops or outdoor signage) | **No single-turn token ceiling**: Local scripts write vector paths directly to disk and assemble and edit the SVG file incrementally (like authoring HTML, rather than emitting the whole file in one model turn), handling dense layouts completely.<br>**No theoretical print size limit**: Pure vector paths have no physical dimension ceiling, scaling losslessly to A0, multi-meter stage backdrops, or oversized outdoor prints |
+| **Commercial Prepress Specs** | **Un-outlined text cannot go straight to press**: Native SVG keeps live `<text>` and cloud font references (such as `@import` Google Fonts), causing missing-font reflow in offline Illustrator or print RIPs.<br>**No physical layout specs**: Digital RGB only, without physical `mm` dimensions, full bleed, or corner crop marks.<br>**No CMYK packaging or preflight**: No regional print ICC profiles, `100% K` black normalization, PDF/X-1a export, or automated preflight checks | **100% outlined text paths**: Every traced or reconstructed character is converted to vector paths (`0` remaining `<text>` elements), eliminating font reflow at the printer.<br>**Built-in physical & bleed specs**: Writes 300 DPI physical `mm` dimensions, full bleed (`3 mm` default), and corner crop marks on a dedicated layer.<br>**Full CMYK packaging & preflight**: Exports regional-standard (`JapanColor` / `FOGRA39` / `GRACoL`) CMYK PDF/X-1a with pure `100% K` text and QR normalization and automated `pikepdf` preflight |
+
+---
+
 ## Pipeline Architecture
 
 ```mermaid
