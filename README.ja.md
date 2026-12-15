@@ -2,7 +2,6 @@
 
 > 高解像度ラスター画像のポスター・チラシ・インフォグラフィック（`PNG` / `JPG`）を、Adobe Illustrator で編集可能な 100% アウトライン済みベクター SVG と商業印刷対応 CMYK PDF/X-1a へ自動変換します。
 
-[![GitHub license](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/sylphlin/raster-to-print/blob/main/LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-brightgreen.svg)](https://www.python.org/)
 [![VTracer](https://img.shields.io/badge/VTracer-Spline%20Tracing-orange.svg)](https://github.com/visioncortex/vtracer)
 [![FontTools + HarfBuzz](https://img.shields.io/badge/FontTools-Text%20Outlining-purple.svg)](https://github.com/fonttools/fonttools)
@@ -216,12 +215,5 @@ raster-to-print/
 │           └── export_cmyk_pdf.py       # CMYK PDF/X-1a (SVG・ラスター直出力)、CMYK TIFF・プリフライト
 ├── tests/
 │   └── test_raster_to_print.py  # タイル分割・ロゴ忠実度・SVG 結合・QR 一致・CJK フォント・CMYK PDF テスト
-├── LICENSE
 └── README*.md
 ```
-
----
-
-## ライセンス
-
-本プロジェクトは [MIT License](LICENSE) のもとで公開されています。

@@ -2,7 +2,6 @@
 
 > Convert high-resolution raster posters, flyers, and infographics (`PNG` / `JPG`) into Adobe Illustrator-ready, 100% outlined vector SVGs and press-ready CMYK PDF/X-1a files.
 
-[![GitHub license](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/sylphlin/raster-to-print/blob/main/LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-brightgreen.svg)](https://www.python.org/)
 [![VTracer](https://img.shields.io/badge/VTracer-Spline%20Tracing-orange.svg)](https://github.com/visioncortex/vtracer)
 [![FontTools + HarfBuzz](https://img.shields.io/badge/FontTools-Text%20Outlining-purple.svg)](https://github.com/fonttools/fonttools)
@@ -216,12 +215,5 @@ raster-to-print/
 │           └── export_cmyk_pdf.py       # CMYK PDF/X-1a (SVG & Direct Raster Prepress), CMYK TIFF & preflight
 ├── tests/
 │   └── test_raster_to_print.py  # Offline unit tests for tiling, logo fidelity, assembly, QR parity, CJK & PDF
-├── LICENSE
 └── README*.md
 ```
-
----
-
-## License
-
-This project is licensed under the [MIT License](LICENSE).

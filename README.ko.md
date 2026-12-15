@@ -2,7 +2,6 @@
 
 > 고해상도 래스터 포스터·전단지·인포그래픽(`PNG` / `JPG`)을 Adobe Illustrator에서 바로 편집할 수 있는 100% 윤곽선 벡터 SVG와 상업 인쇄 표준 CMYK PDF/X-1a로 자동 변환합니다.
 
-[![GitHub license](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/sylphlin/raster-to-print/blob/main/LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-brightgreen.svg)](https://www.python.org/)
 [![VTracer](https://img.shields.io/badge/VTracer-Spline%20Tracing-orange.svg)](https://github.com/visioncortex/vtracer)
 [![FontTools + HarfBuzz](https://img.shields.io/badge/FontTools-Text%20Outlining-purple.svg)](https://github.com/fonttools/fonttools)
@@ -216,12 +215,5 @@ raster-to-print/
 │           └── export_cmyk_pdf.py       # CMYK PDF/X-1a(SVG·래스터 직출력), CMYK TIFF 및 프리플라이트
 ├── tests/
 │   └── test_raster_to_print.py  # 타일 분할, 로고 충실도, SVG 조립, QR 일치, CJK 폰트 및 CMYK PDF 테스트
-├── LICENSE
 └── README*.md
 ```
-
----
-
-## 라이선스
-
-본 프로젝트는 [MIT License](LICENSE)를 따릅니다.

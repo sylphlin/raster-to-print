@@ -2,7 +2,6 @@
 
 > 将高分辨率位图海报、宣传单与信息图（`PNG` / `JPG`），自动转为可进 Adobe Illustrator 微调的 100% 全转曲矢量 SVG 与印刷厂标准 CMYK PDF/X-1a。
 
-[![GitHub license](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/sylphlin/raster-to-print/blob/main/LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-brightgreen.svg)](https://www.python.org/)
 [![VTracer](https://img.shields.io/badge/VTracer-Spline%20Tracing-orange.svg)](https://github.com/visioncortex/vtracer)
 [![FontTools + HarfBuzz](https://img.shields.io/badge/FontTools-Text%20Outlining-purple.svg)](https://github.com/fonttools/fonttools)
@@ -216,12 +215,5 @@ raster-to-print/
 │           └── export_cmyk_pdf.py       # CMYK PDF/X-1a（SVG 与位图直印）、CMYK TIFF 与 Preflight 检查
 ├── tests/
 │   └── test_raster_to_print.py  # 切片、Logo 保真度、片段组装、QR 一致性、CJK 字体与 CMYK PDF 单元测试
-├── LICENSE
 └── README*.md
 ```
-
----
-
-## 开源协议
-
-本项目采用 [MIT License](LICENSE) 开源协议。
