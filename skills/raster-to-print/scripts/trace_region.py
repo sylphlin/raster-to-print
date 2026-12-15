@@ -15,6 +15,7 @@ import io
 import os
 import re
 import sys
+
 import numpy as np
 from PIL import Image
 
@@ -139,7 +140,12 @@ def extract_bg_and_mask(
 ) -> tuple[np.ndarray, np.ndarray, float, bool, bool]:
     """Build an adaptive foreground mask that cuts at the 50% anti-aliasing midpoint.
 
-    Returns (fg_mask, bg_rgb, threshold, is_transparent_bg, is_gradient_bg).
+    Args:
+        crop_rgba: Cropped RGBA PIL image containing foreground graphics.
+        threshold_scale: Multiplier applied to the adaptive contrast threshold.
+
+    Returns:
+        A tuple of (fg_mask, bg_rgb, threshold, is_transparent_bg, is_gradient_bg).
     """
     arr_rgba = np.array(crop_rgba.convert("RGBA"), dtype=np.float32)
     rgb = arr_rgba[:, :, :3]
@@ -174,7 +180,7 @@ def extract_bg_and_mask(
 def save_three_panel_diff(orig_rgb: np.ndarray, ren_rgb: np.ndarray, out_path: str) -> None:
     """Save a 3-panel comparison image: Original | Vector Render | Red Diff Heatmap."""
     os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
-    h, w = orig_rgb.shape[:2]
+    h = orig_rgb.shape[0]
     diff_mag = np.abs(ren_rgb - orig_rgb).mean(axis=2)
 
     heat = (orig_rgb * 0.35 + 255.0 * 0.65).astype(np.uint8)
@@ -289,11 +295,10 @@ def _run_vtracer_pass(
     import vtracer
 
     resample = Image.Resampling.NEAREST if sharp else Image.Resampling.BICUBIC
-    work_img = (
-        crop_rgba.resize((crop_rgba.width * scale, crop_rgba.height * scale), resample)
-        if scale > 1
-        else crop_rgba
-    )
+    if scale > 1:
+        work_img = crop_rgba.resize((crop_rgba.width * scale, crop_rgba.height * scale), resample)
+    else:
+        work_img = crop_rgba
     fg_mask, bg_rgb, thr, is_trans, is_grad = extract_bg_and_mask(work_img, threshold_scale=threshold_scale)
 
     rgba = np.zeros((work_img.height, work_img.width, 4), dtype=np.uint8)

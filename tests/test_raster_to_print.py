@@ -15,9 +15,7 @@ import pikepdf
 import resvg_py
 from PIL import Image, ImageDraw
 
-SCRIPTS_DIR = os.path.abspath(
-    os.path.join(os.path.dirname(__file__), "..", "skills", "raster-to-print", "scripts")
-)
+SCRIPTS_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "skills", "raster-to-print", "scripts"))
 if SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, SCRIPTS_DIR)
 
@@ -66,9 +64,7 @@ class TestAdaptiveTiling(unittest.TestCase):
         self.assertLessEqual(y_energy, inspect_image.GUTTER_ENERGY_THRESHOLD)
 
         with tempfile.TemporaryDirectory() as tmp:
-            tiles = inspect_image.slice_image_tiles(
-                img, out_dir=tmp, prefix="poster", grid_override=(2, 3)
-            )
+            tiles = inspect_image.slice_image_tiles(img, out_dir=tmp, prefix="poster", grid_override=(2, 3))
             self.assertTrue(tiles)
             # Refusal keeps cols=1, so no _c2.png tile exists
             for path in tiles:
@@ -291,7 +287,11 @@ class TestLogoFidelityAndSupersampling(unittest.TestCase):
                 "--mode",
                 "vtracer",
             ]
-            with mock.patch.object(sys, "argv", argv), contextlib.redirect_stdout(stdout_buf), contextlib.redirect_stderr(stderr_buf):
+            with (
+                mock.patch.object(sys, "argv", argv),
+                contextlib.redirect_stdout(stdout_buf),
+                contextlib.redirect_stderr(stderr_buf),
+            ):
                 trace_region.main()
             out_xml = stdout_buf.getvalue().strip()
             self.assertTrue(out_xml.startswith("<g "))
@@ -558,7 +558,11 @@ class TestTokenEfficientAssembly(unittest.TestCase):
                 "--out",
                 frag_path,
             ]
-            with mock.patch.object(sys, "argv", argv), contextlib.redirect_stdout(stdout_buf), contextlib.redirect_stderr(stderr_buf):
+            with (
+                mock.patch.object(sys, "argv", argv),
+                contextlib.redirect_stdout(stdout_buf),
+                contextlib.redirect_stderr(stderr_buf),
+            ):
                 trace_region.main()
 
             summary = stdout_buf.getvalue().strip()
@@ -635,7 +639,10 @@ class TestTokenEfficientAssembly(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             in_svg = os.path.join(tmp, "editable.svg")
             out_svg = os.path.join(tmp, "outlined.svg")
-            raw = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 100"><text x="20" y="60" font-size="32">Hello</text></svg>'
+            raw = (
+                '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 100">'
+                '<text x="20" y="60" font-size="32">Hello</text></svg>'
+            )
             with open(in_svg, "w", encoding="utf-8") as f:
                 f.write(raw)
 
@@ -755,7 +762,7 @@ class TestQRDetectionAndParityGate(unittest.TestCase):
                     "</svg>\n"
                 )
 
-            # Run finalize_svg end-to-end (auto-assembles fragment, adds bleed/marks, renders preview, verifies QR parity)
+            # Run finalize_svg end-to-end (auto-assemble, bleed/marks, preview, and QR parity)
             stdout_buf = io.StringIO()
             argv = [
                 "finalize_svg.py",
@@ -790,9 +797,12 @@ class TestQRDetectionAndParityGate(unittest.TestCase):
 
             # Standalone --verify-qr-against PASS (exit 0)
             verify_out = io.StringIO()
-            with mock.patch.object(
-                sys, "argv", ["inspect_image.py", "--image", preview_path, "--verify-qr-against", src_path]
-            ), contextlib.redirect_stdout(verify_out):
+            with (
+                mock.patch.object(
+                    sys, "argv", ["inspect_image.py", "--image", preview_path, "--verify-qr-against", src_path]
+                ),
+                contextlib.redirect_stdout(verify_out),
+            ):
                 inspect_image.main()
             self.assertIn("[QR Parity PASS]", verify_out.getvalue())
 
@@ -800,9 +810,12 @@ class TestQRDetectionAndParityGate(unittest.TestCase):
             blank_path = os.path.join(tmp, "blank_preview.png")
             Image.new("RGB", (w, h), (18, 24, 38)).save(blank_path)
             fail_out = io.StringIO()
-            with mock.patch.object(
-                sys, "argv", ["inspect_image.py", "--image", blank_path, "--verify-qr-against", src_path]
-            ), contextlib.redirect_stdout(fail_out):
+            with (
+                mock.patch.object(
+                    sys, "argv", ["inspect_image.py", "--image", blank_path, "--verify-qr-against", src_path]
+                ),
+                contextlib.redirect_stdout(fail_out),
+            ):
                 with self.assertRaises(SystemExit) as ctx_fail:
                     inspect_image.main()
                 self.assertEqual(ctx_fail.exception.code, 2)
@@ -815,9 +828,12 @@ class TestQRDetectionAndParityGate(unittest.TestCase):
             wrong_img.paste(self._make_qr_image("https://example.com/wrong-url", target_px=qr_size), (qr_x, qr_y))
             wrong_img.save(wrong_path)
             mismatch_out = io.StringIO()
-            with mock.patch.object(
-                sys, "argv", ["inspect_image.py", "--image", wrong_path, "--verify-qr-against", src_path]
-            ), contextlib.redirect_stdout(mismatch_out):
+            with (
+                mock.patch.object(
+                    sys, "argv", ["inspect_image.py", "--image", wrong_path, "--verify-qr-against", src_path]
+                ),
+                contextlib.redirect_stdout(mismatch_out),
+            ):
                 with self.assertRaises(SystemExit) as ctx_mis:
                     inspect_image.main()
                 self.assertEqual(ctx_mis.exception.code, 2)
@@ -833,11 +849,14 @@ class TestQRDetectionAndParityGate(unittest.TestCase):
                     "</svg>\n"
                 )
             fail_fin_out = io.StringIO()
-            with mock.patch.object(
-                sys,
-                "argv",
-                ["finalize_svg.py", missing_qr_svg, "--source-image", src_path, "--bleed-mm", "3", "--crop-marks"],
-            ), contextlib.redirect_stdout(fail_fin_out):
+            with (
+                mock.patch.object(
+                    sys,
+                    "argv",
+                    ["finalize_svg.py", missing_qr_svg, "--source-image", src_path, "--bleed-mm", "3", "--crop-marks"],
+                ),
+                contextlib.redirect_stdout(fail_fin_out),
+            ):
                 finalize_svg.main()
             self.assertIn("[QR Parity FAIL]", fail_fin_out.getvalue())
             self.assertTrue(os.path.isfile(os.path.join(tmp, "missing_qr_preview.png")))

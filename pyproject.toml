@@ -1,0 +1,7 @@
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+ignore = ["E402"]  # Allow finalize_svg.py to adjust sys.path before importing sibling scripts

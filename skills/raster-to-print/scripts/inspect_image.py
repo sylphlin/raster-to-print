@@ -5,6 +5,7 @@ import json
 import math
 import os
 import sys
+
 import cv2
 import numpy as np
 from PIL import Image
@@ -48,9 +49,17 @@ def find_whitespace_cuts(
     axis: int,
     search_ratio: float = 0.12,
 ) -> tuple[list[int], float]:
-    """Find cut coordinates along axis (0=rows/Y, 1=cols/X) preferring whitespace gutters.
+    """Find cut coordinates along an axis preferring low-energy whitespace gutters.
 
-    Returns (cuts, max_cut_energy) where max_cut_energy is the highest edge energy across interior cuts.
+    Args:
+        img: Source PIL image to analyze.
+        n_parts: Number of segments to divide the axis into.
+        axis: Target axis to cut (0 for rows/Y, 1 for columns/X).
+        search_ratio: Fractional search window around each nominal cut position.
+
+    Returns:
+        A tuple of (cuts, max_cut_energy), where cuts are pixel coordinates and
+        max_cut_energy is the highest edge energy across interior cuts.
     """
     full_dim = img.height if axis == 0 else img.width
     if n_parts <= 1:
@@ -110,7 +119,9 @@ def slice_image_tiles(
             rows = min(MAX_ROWS, rows + 1)
             y_cuts, _ = find_whitespace_cuts(img, rows, axis=0)
     elif rows > 1 and y_energy > GUTTER_ENERGY_THRESHOLD and w > h:
-        print(f"[Tiling] No clean horizontal gutter (energy={y_energy:.2f} > {GUTTER_ENERGY_THRESHOLD}); keeping rows=1.")
+        print(
+            f"[Tiling] No clean horizontal gutter (energy={y_energy:.2f} > {GUTTER_ENERGY_THRESHOLD}); keeping rows=1."
+        )
         rows = 1
         y_cuts = [0, h]
         if cols < MAX_COLS and w / max(1, h) >= 1.5:
@@ -201,10 +212,7 @@ def _decode_single_pass(
     found: list[dict[str, object]] = []
 
     if zxing_mod is not None:
-        if img_arr.ndim == 3:
-            z_input = cv2.cvtColor(img_arr, cv2.COLOR_BGR2RGB)
-        else:
-            z_input = img_arr
+        z_input = cv2.cvtColor(img_arr, cv2.COLOR_BGR2RGB) if img_arr.ndim == 3 else img_arr
         try:
             results = zxing_mod.read_barcodes(
                 z_input,

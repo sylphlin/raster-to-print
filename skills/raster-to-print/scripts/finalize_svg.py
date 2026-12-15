@@ -6,6 +6,7 @@ import os
 import re
 import sys
 import tempfile
+
 import resvg_py
 from PIL import Image, ImageFilter
 
@@ -112,21 +113,25 @@ def extract_traced_group_boxes(svg: str) -> list[tuple[str, float, float, float,
         for pm in re.finditer(r'\bd="([^"]+)"', inner):
             bb = _svg_path_bbox(pm.group(1))
             if bb:
-                bxs.append((
-                    tx + bb[0] * scale,
-                    ty + bb[1] * scale,
-                    tx + bb[2] * scale,
-                    ty + bb[3] * scale,
-                ))
+                bxs.append(
+                    (
+                        tx + bb[0] * scale,
+                        ty + bb[1] * scale,
+                        tx + bb[2] * scale,
+                        ty + bb[3] * scale,
+                    )
+                )
         if bxs:
             scale_lbl = f" scale({scale:.4f})" if scale != 1.0 else ""
-            traced_boxes.append((
-                f"translate({tx:.0f},{ty:.0f}){scale_lbl}",
-                min(b[0] for b in bxs),
-                min(b[1] for b in bxs),
-                max(b[2] for b in bxs),
-                max(b[3] for b in bxs),
-            ))
+            traced_boxes.append(
+                (
+                    f"translate({tx:.0f},{ty:.0f}){scale_lbl}",
+                    min(b[0] for b in bxs),
+                    min(b[1] for b in bxs),
+                    max(b[2] for b in bxs),
+                    max(b[3] for b in bxs),
+                )
+            )
     return traced_boxes
 
 
@@ -236,7 +241,12 @@ def add_bleed_and_marks(
 
     svg = re.sub(r'(<svg[^>]*\bwidth=")[^"]+(")', rf"\g<1>{new_w_mm:.2f}mm\g<2>", svg, count=1)
     svg = re.sub(r'(<svg[^>]*\bheight=")[^"]+(")', rf"\g<1>{new_h_mm:.2f}mm\g<2>", svg, count=1)
-    svg = re.sub(r'(<svg[^>]*\bviewBox=")[^"]+(")', rf"\g<1>{new_vx:.2f} {new_vy:.2f} {new_vw:.2f} {new_vh:.2f}\g<2>", svg, count=1)
+    svg = re.sub(
+        r'(<svg[^>]*\bviewBox=")[^"]+(")',
+        rf"\g<1>{new_vx:.2f} {new_vy:.2f} {new_vw:.2f} {new_vh:.2f}\g<2>",
+        svg,
+        count=1,
+    )
 
     bleed_x, bleed_y = vx - bleed_px, vy - bleed_px
     bleed_w, bleed_h = vw + 2 * bleed_px, vh + 2 * bleed_px
@@ -257,7 +267,9 @@ def add_bleed_and_marks(
         if is_full_w and is_full_h and abs(x_val - vx) < 1e-3 and abs(y_val - vy) < 1e-3:
             fill_m = re.search(r'\bfill="([^"]+)"', tag)
             fill_attr = f'fill="{fill_m.group(1)}"' if fill_m else ""
-            return f'<rect x="{bleed_x:.2f}" y="{bleed_y:.2f}" width="{bleed_w:.2f}" height="{bleed_h:.2f}" {fill_attr}/>'
+            return (
+                f'<rect x="{bleed_x:.2f}" y="{bleed_y:.2f}" width="{bleed_w:.2f}" height="{bleed_h:.2f}" {fill_attr}/>'
+            )
         return tag
 
     svg = re.sub(r"<rect\b[^>]*/>", expand_bg_rect, svg)
@@ -298,8 +310,21 @@ def verify_visual_diff(
 ) -> dict[str, object]:
     """Run two-tier visual verification against the source image.
 
-    Tier 1: Strict pixel fidelity (IoU, AreaRatio, Color MAE) on every traced <g> region.
-    Tier 2: Blurred coarse grid structural MAE across the full poster to absorb minor font kerning shifts.
+    Tier 1 checks strict pixel fidelity (IoU, AreaRatio, Color MAE) on every traced
+    <g> region. Tier 2 checks blurred coarse grid structural MAE across the full
+    poster to absorb minor font kerning shifts.
+
+    Args:
+        source_image_path: Path to the original high-resolution raster source image.
+        preview_img: Rendered PIL preview image of the finalized bleed SVG.
+        bleed_vb: Full bleed canvas viewBox (x, y, w, h).
+        trim_vb: Pre-bleed trim canvas viewBox (x, y, w, h).
+        traced_boxes: Bounding boxes of traced groups as (label, x0, y0, x1, y1).
+        diff_out: Output path for the 3-panel visual diff heatmap PNG.
+        always_save_diff: When True, save the diff heatmap even if verification passes.
+
+    Returns:
+        A dict containing passed status, global_mae, worst_tile_mae, issues, and diff_path.
     """
     import numpy as np
 
@@ -418,7 +443,7 @@ def render_preview(
     diff_out: str | None = None,
     qr_manifest: str | None = None,
 ) -> dict[str, object] | None:
-    """Render SVG via resvg-py scaled for full tile clarity, slice adaptive 2D tiles, verify QR parity and visual diff."""
+    """Render SVG via resvg-py for tile clarity, slice adaptive 2D tiles, and verify QR parity and visual diff."""
     with open(svg_path, encoding="utf-8") as f:
         svg_str = f.read()
 
@@ -515,8 +540,12 @@ def main() -> None:
     parser.add_argument("--crop-marks", dest="crop_marks", action="store_true", default=True)
     parser.add_argument("--no-crop-marks", dest="crop_marks", action="store_false")
     parser.add_argument("--dpi", type=float, default=300.0, help="Reference DPI if SVG lacks mm units")
-    parser.add_argument("--tile-px", type=int, default=1536, help="Target long-edge px per preview tile (default: 1536)")
-    parser.add_argument("--source-image", default=None, help="Optional original raster image path for visual/QR diff gate")
+    parser.add_argument(
+        "--tile-px", type=int, default=1536, help="Target long-edge px per preview tile (default: 1536)"
+    )
+    parser.add_argument(
+        "--source-image", default=None, help="Optional original raster image path for visual/QR diff gate"
+    )
     parser.add_argument(
         "--qr-manifest",
         default=None,
@@ -526,7 +555,9 @@ def main() -> None:
     parser.add_argument("--cjk-font", default=None, help="Optional explicit CJK font path")
     parser.add_argument("--latin-font", default=None, help="Optional explicit Latin font path")
     parser.add_argument("--font-dir", default=None, help="Optional brand font directory for fallback text")
-    parser.add_argument("--font-style", choices=["sans", "serif"], default="sans", help="Fallback text style (sans/serif)")
+    parser.add_argument(
+        "--font-style", choices=["sans", "serif"], default="sans", help="Fallback text style (sans/serif)"
+    )
     args = parser.parse_args()
 
     stem = args.out_prefix or re.sub(r"(_raw|_print)?\.svg$", "", args.input_svg)

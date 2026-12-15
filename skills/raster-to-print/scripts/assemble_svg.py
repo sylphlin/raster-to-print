@@ -35,7 +35,12 @@ def _load_fragment(rel_or_abs_path: str, base_dir: str) -> str:
 def assemble_svg_text(svg_text: str, base_dir: str) -> tuple[str, int]:
     """Inline all fragment include directives and validate well-formed XML.
 
-    Returns (assembled_svg_text, included_fragment_count).
+    Args:
+        svg_text: Skeleton SVG content containing data-include or INCLUDE directives.
+        base_dir: Base directory used to resolve relative fragment paths.
+
+    Returns:
+        A tuple of (assembled_svg_text, included_fragment_count).
     """
     count = 0
 

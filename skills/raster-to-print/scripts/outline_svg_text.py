@@ -9,6 +9,7 @@ import html
 import os
 import re
 import urllib.request
+
 import uharfbuzz as hb
 from fontTools.pens.svgPathPen import SVGPathPen
 from fontTools.pens.transformPen import TransformPen
@@ -354,13 +355,12 @@ def find_system_font(
     want_bold: bool = False,
 ) -> str | None:
     """Find the best matching non-italic, non-symbol font from pre-scanned candidates."""
+
     def _eligible(path: str, allow_bold_name: bool) -> bool:
         name_low = os.path.basename(path).lower()
         if "italic" in name_low or "oblique" in name_low or is_non_text_font(path):
             return False
-        if not want_bold and not allow_bold_name and any(b in name_low for b in BOLD_FILENAME_MARKERS):
-            return False
-        return True
+        return want_bold or allow_bold_name or not any(b in name_low for b in BOLD_FILENAME_MARKERS)
 
     def _matches_coverage(path: str) -> bool:
         if not require_cjk:
@@ -455,7 +455,12 @@ def resolve_fonts_for_svg(
         cjk_bold = (
             _pick_from_brand_dir(brand_files, True, cjk_cps or None, script, want_bold=True)
             or find_system_font(
-                candidates, bold_pats, require_cjk=True, required_codepoints=cjk_cps or None, script=script, want_bold=True
+                candidates,
+                bold_pats,
+                require_cjk=True,
+                required_codepoints=cjk_cps or None,
+                script=script,
+                want_bold=True,
             )
             or cjk_reg
         )
@@ -513,10 +518,7 @@ def find_face_index(path: str, target_weight: int | bool) -> int:
         return 0
     best_idx = 0
     best_diff = 9999
-    if isinstance(target_weight, bool):
-        weight_num = 700 if target_weight else 400
-    else:
-        weight_num = int(target_weight)
+    weight_num = (700 if target_weight else 400) if isinstance(target_weight, bool) else int(target_weight)
     for idx in range(16):
         try:
             tt = TTFont(path, fontNumber=idx, lazy=True)
@@ -566,6 +568,7 @@ class FontLoader:
         return base_path
 
     def get(self, path: str, target_weight: int | bool) -> tuple[TTFont, hb.Font]:
+        """Load and cache the TTFont and HarfBuzz font handle for the requested weight."""
         weight_num = (700 if target_weight else 400) if isinstance(target_weight, bool) else int(target_weight)
         resolved = self._resolve_weight_sibling(path, weight_num)
         if (resolved, weight_num) not in self._face_map:
@@ -581,6 +584,7 @@ class FontLoader:
         return self._cache[key]
 
     def pick_path(self, family_attr: str, target_weight: int | bool) -> str:
+        """Select the Latin or CJK font path matching the SVG font-family and weight."""
         want_bold = target_weight if isinstance(target_weight, bool) else int(target_weight) >= 600
         low = family_attr.lower()
         if any(k in low for k in ("google sans", "helvetica", "arial", "inter", "roboto", "georgia", "times")):
@@ -589,11 +593,13 @@ class FontLoader:
 
 
 def parse_attr(attrs: str, name: str) -> str | None:
+    """Extract a quoted XML attribute value by name from an attribute string."""
     m = re.search(rf'{name}="([^"]*)"', attrs)
     return m.group(1) if m else None
 
 
 def inherited_attr(prefix: str, attr_name: str) -> str | None:
+    """Resolve an inherited attribute value from the nearest enclosing <g> tag."""
     stack: list[str] = []
     for m in re.finditer(r"<(/?)g(\s[^>]*)?>", prefix):
         if m.group(1) == "/":
@@ -775,8 +781,12 @@ def outline_svg(
 def main() -> None:
     parser = argparse.ArgumentParser(description="Convert SVG <text> elements to vector <path> outlines.")
     parser.add_argument("input_svg", help="Input SVG file path")
-    parser.add_argument("output_svg", nargs="?", default=None, help="Output SVG file path (defaults to overwrite input)")
-    parser.add_argument("-o", "--output", dest="output_flag", default=None, help="Output SVG file path (alias for output_svg)")
+    parser.add_argument(
+        "output_svg", nargs="?", default=None, help="Output SVG file path (defaults to overwrite input)"
+    )
+    parser.add_argument(
+        "-o", "--output", dest="output_flag", default=None, help="Output SVG file path (alias for output_svg)"
+    )
     parser.add_argument("--cjk-font", default=None, help="Path to CJK TTF/OTF/TTC font file")
     parser.add_argument("--latin-font", default=None, help="Path to Latin TTF/OTF/TTC font file")
     parser.add_argument("--font-dir", default=None, help="Optional directory containing brand TTF/OTF/TTC fonts")

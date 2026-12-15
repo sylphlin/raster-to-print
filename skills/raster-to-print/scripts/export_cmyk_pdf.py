@@ -17,6 +17,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+
 import pikepdf
 
 PT_PER_MM = 72.0 / 25.4
@@ -100,9 +101,7 @@ def find_chrome() -> str | None:
     return None
 
 
-def find_icc_profile(
-    explicit: str | None, region: str, search_dirs: list[str] | None = None
-) -> str | None:
+def find_icc_profile(explicit: str | None, region: str, search_dirs: list[str] | None = None) -> str | None:
     """Locate the preferred CMYK ICC profile for the target region."""
     if explicit:
         return explicit if os.path.exists(explicit) else None
@@ -315,17 +314,18 @@ def export_cmyk_tiff(bled_rgb_img, icc_path: str, output_tiff: str, eff_dpi: flo
 
 
 def svg_to_rgb_pdf(svg_path: str, rgb_pdf: str, w_mm: float, h_mm: float) -> None:
+    """Render an SVG file to an RGB PDF using headless Chrome/Chromium or cairosvg fallback."""
     chrome = find_chrome()
     if not chrome:
         try:
             import cairosvg
+
             cairosvg.svg2pdf(url=svg_path, write_to=rgb_pdf)
             print("[Renderer] Used cairosvg fallback (no Chrome/Chromium found).")
             return
         except ImportError as exc:
             raise SystemExit(
-                "Neither Chrome/Chromium nor cairosvg is available. "
-                "Install chromium or run with --with cairosvg."
+                "Neither Chrome/Chromium nor cairosvg is available. Install chromium or run with --with cairosvg."
             ) from exc
 
     abs_svg = os.path.abspath(svg_path)
@@ -361,14 +361,13 @@ def svg_to_rgb_pdf(svg_path: str, rgb_pdf: str, w_mm: float, h_mm: float) -> Non
         os.unlink(html_path)
 
 
-_CMYK_BLACK_RE = re.compile(
-    rb"([0-9.]+)\s+([0-9.]+)\s+([0-9.]+)\s+([0-9.]+)\s+(k|K)\b"
-)
+_CMYK_BLACK_RE = re.compile(rb"([0-9.]+)\s+([0-9.]+)\s+([0-9.]+)\s+([0-9.]+)\s+(k|K)\b")
 _LINE_WIDTH_RE = re.compile(rb"([0-9.]+)\s+w\b")
 
 
 def _normalize_cmyk_stream(stream_bytes: bytes) -> bytes:
     """Convert rich-black CMYK vector operators to pure 100% K (leaves raster /XObject shadows intact)."""
+
     def repl(m: re.Match[bytes]) -> bytes:
         c, m_val, y, k = float(m.group(1)), float(m.group(2)), float(m.group(3)), float(m.group(4))
         op = m.group(5)
@@ -434,8 +433,10 @@ def finalize_cmyk_pdf(
                     if fixed != raw:
                         s.write(fixed)
 
-        if icc_path and os.path.exists(icc_path) and (
-            "/OutputIntents" not in pdf.Root or len(pdf.Root["/OutputIntents"]) == 0
+        if (
+            icc_path
+            and os.path.exists(icc_path)
+            and ("/OutputIntents" not in pdf.Root or len(pdf.Root["/OutputIntents"]) == 0)
         ):
             with open(icc_path, "rb") as icc_f:
                 icc_bytes = icc_f.read()
@@ -443,13 +444,15 @@ def finalize_cmyk_pdf(
             icc_stream = pdf.make_stream(icc_bytes)
             icc_stream["/N"] = 4
             icc_stream["/Alternate"] = pikepdf.Name("/DeviceCMYK")
-            intent = pikepdf.Dictionary({
-                "/Type": pikepdf.Name("/OutputIntent"),
-                "/S": pikepdf.Name("/GTS_PDFX"),
-                "/OutputConditionIdentifier": pikepdf.String(icc_name),
-                "/Info": pikepdf.String(icc_name),
-                "/DestOutputProfile": icc_stream,
-            })
+            intent = pikepdf.Dictionary(
+                {
+                    "/Type": pikepdf.Name("/OutputIntent"),
+                    "/S": pikepdf.Name("/GTS_PDFX"),
+                    "/OutputConditionIdentifier": pikepdf.String(icc_name),
+                    "/Info": pikepdf.String(icc_name),
+                    "/DestOutputProfile": icc_stream,
+                }
+            )
             pdf.Root["/OutputIntents"] = pikepdf.Array([pdf.make_indirect(intent)])
 
         pdf.save(pdf_path, min_version="1.3", object_stream_mode=pikepdf.ObjectStreamMode.disable)
@@ -497,8 +500,10 @@ def preflight_check(pdf_path: str) -> None:
                 issues.append(f"Page {idx}: DeviceRGB operator found in content stream")
             # Lightweight vector TAC (>320%) and hairline (<0.25pt) warnings
             max_tac = max(
-                (float(m.group(1)) + float(m.group(2)) + float(m.group(3)) + float(m.group(4))
-                 for m in _CMYK_BLACK_RE.finditer(raw_stream)),
+                (
+                    float(m.group(1)) + float(m.group(2)) + float(m.group(3)) + float(m.group(4))
+                    for m in _CMYK_BLACK_RE.finditer(raw_stream)
+                ),
                 default=0.0,
             )
             if max_tac > 3.20:
@@ -533,15 +538,21 @@ def main() -> None:
         help="Print standard region: auto (locale-first), asia, eu, or na",
     )
     parser.add_argument("--icc-profile", default=None, help="Explicit path to CMYK ICC profile")
-    parser.add_argument("--dpi", type=float, default=300.0, help="Raster print DPI when input is an image (default: 300)")
-    parser.add_argument("--target-width-mm", type=float, default=None, help="Optional target trim width in mm for raster input")
+    parser.add_argument(
+        "--dpi", type=float, default=300.0, help="Raster print DPI when input is an image (default: 300)"
+    )
+    parser.add_argument(
+        "--target-width-mm", type=float, default=None, help="Optional target trim width in mm for raster input"
+    )
     parser.add_argument(
         "--bleed-mode",
         choices=["mirror", "crop"],
         default="mirror",
         help="Raster bleed strategy: mirror (extend edges, default) or crop (outer bleed already in image)",
     )
-    parser.add_argument("--cmyk-tiff", default=None, help="Optional secondary 300 DPI CMYK TIFF output path (raster mode)")
+    parser.add_argument(
+        "--cmyk-tiff", default=None, help="Optional secondary 300 DPI CMYK TIFF output path (raster mode)"
+    )
     args = parser.parse_args()
 
     is_raster = args.input_file.lower().endswith(RASTER_EXTENSIONS)
@@ -585,9 +596,7 @@ def main() -> None:
 
     try:
         if is_raster:
-            w_mm, h_mm = raster_to_rgb_pdf(
-                bled_img, rgb_pdf, trim_w_mm, trim_h_mm, args.bleed_mm, args.crop_marks
-            )
+            w_mm, h_mm = raster_to_rgb_pdf(bled_img, rgb_pdf, trim_w_mm, trim_h_mm, args.bleed_mm, args.crop_marks)
         else:
             w_mm, h_mm = parse_svg_mm(args.input_file)
             svg_to_rgb_pdf(args.input_file, rgb_pdf, w_mm, h_mm)
