@@ -1,11 +1,17 @@
 ---
 name: raster-to-print
-description: Convert high-resolution raster posters, infographics, or marketing graphics (PNG/JPG) into print-ready, 100% outlined vector SVG files and CMYK PDF/X-1a files with traced logos, scannable vector QR codes, physical mm dimensions, and zero remaining text elements.
+description: Convert high-resolution raster posters, infographics, or marketing graphics (PNG/JPG) into print-ready, 100% outlined vector SVG files and CMYK PDF/X-1a files with traced logos, scannable vector QR codes, physical mm dimensions, and zero remaining text elements. Don't use for generating new artwork from scratch, general photo retouching, web UI icon design, or extracting text from PDFs.
 ---
 
 # Raster to Print (`raster-to-print`)
 
-Convert a high-resolution raster poster, flyer, or infographic into a print-ready outlined SVG (with bleed and crop marks) and a press-ready CMYK PDF/X-1a file. Works on **Linux and macOS**.
+Convert a high-resolution raster poster, flyer, or infographic into a print-ready outlined SVG (with bleed and crop marks) and a press-ready CMYK PDF/X-1a file. Works on **Linux and macOS** (on Windows, run inside **WSL2**).
+
+## Non-Negotiable Execution Rules
+
+1. **Read-Only Bundled Scripts**: Resolve `<SKILL_DIR>` to the directory containing this `SKILL.md` file. Treat all files under `<SKILL_DIR>` (especially `<SKILL_DIR>/scripts/*.py`) as strictly read-only black-box CLI executables. NEVER read them to patch them, and NEVER edit or overwrite any plugin file during task execution. If a script fails or emits a warning, adjust your CLI arguments, crop coordinates, or the generated SVG in the user's working directory instead, or report the error to the user.
+2. **Source Resolution & Photo Guard**: Always run `inspect_image.py` first. If the image was downscaled by a chat upload (blurry small text or unreadable QR code), stop immediately and ask for `@file` or the local path to the high-resolution original. NEVER vectorize pure photographs, paintings, or photorealistic 3D renders, and NEVER trace local photo regions with `vtracer`.
+3. **Logo & Verification Gate**: NEVER use `<text>` for brand logos or wordmarks. Run `finalize_svg.py --source-image <original>`, inspect the generated `preview_tile_r*_c*.png` tiles (and `<stem>_diff.png` on any warning), and resolve every `[Logo Fidelity FAIL]`, `[Overlap WARNING]`, or `[Visual Diff WARNING]` before running `export_cmyk_pdf.py`.
 
 ## Prerequisites
 
@@ -17,11 +23,11 @@ Convert a high-resolution raster poster, flyer, or infographic into a print-read
 
 ### Step 1: Inspect Resolution, Decode QR Codes & Visually Assess Content
 
-Run `scripts/inspect_image.py` to check dimensions, decode QR codes, and save adaptive 2D whitespace-aligned tiles (`1xN` tall, `Mx1` wide, `NxN` large square, resized to `1536 px` per tile for Gemini 4's `1,120`-token image budget):
+Run `scripts/inspect_image.py` to check dimensions, decode QR codes, and save adaptive 2D whitespace-aligned tiles (`1xN` tall, `Mx1` wide, `NxN` large square, resized to `1536 px` per tile for high-resolution multimodal vision token budgets):
 
 ```bash
 uv run --with pillow --with numpy --with opencv-python-headless \
-  python3 ~/.gemini/config/plugins/raster-to-print/skills/raster-to-print/scripts/inspect_image.py \
+  python3 <SKILL_DIR>/scripts/inspect_image.py \
   --image /path/to/original.png --crop-dir /tmp/svg_tiles
 ```
 
@@ -46,7 +52,7 @@ Use an **Optical 3-Tier Strategy** to minimize font dependency and preserve exac
 
 ```bash
 uv run --with pillow --with numpy --with scikit-image --with vtracer --with resvg-py \
-  python3 ~/.gemini/config/plugins/raster-to-print/skills/raster-to-print/scripts/trace_region.py \
+  python3 <SKILL_DIR>/scripts/trace_region.py \
   --image /path/to/original.png --x 1500 --y 280 --w 1300 --h 240 --mode vtracer --colors 8
 ```
 
@@ -63,7 +69,7 @@ Run `scripts/finalize_svg.py` with `--source-image` to check traced-group vs. te
 
 ```bash
 uv run --with fonttools --with uharfbuzz --with resvg-py --with pillow --with numpy --with opencv-python-headless \
-  python3 ~/.gemini/config/plugins/raster-to-print/skills/raster-to-print/scripts/finalize_svg.py \
+  python3 <SKILL_DIR>/scripts/finalize_svg.py \
   /path/to/poster_raw.svg --source-image /path/to/original.png --bleed-mm 3 --crop-marks
 ```
 
@@ -76,7 +82,7 @@ For **Track A/C (Vector / Hybrid SVG)**, run `export_cmyk_pdf.py` only after Ste
 
 ```bash
 uv run --with pikepdf \
-  python3 ~/.gemini/config/plugins/raster-to-print/skills/raster-to-print/scripts/export_cmyk_pdf.py \
+  python3 <SKILL_DIR>/scripts/export_cmyk_pdf.py \
   /path/to/poster_print_bleed.svg \
   /path/to/poster_print_cmyk.pdf \
   --bleed-mm 3 --crop-marks --region auto
@@ -86,11 +92,12 @@ For **Track B (Direct Raster Prepress — Photos, Watercolors, Oil Paintings, 3D
 
 ```bash
 uv run --with pikepdf --with pillow --with numpy \
-  python3 ~/.gemini/config/plugins/raster-to-print/skills/raster-to-print/scripts/export_cmyk_pdf.py \
+  python3 <SKILL_DIR>/scripts/export_cmyk_pdf.py \
   /path/to/artwork_highres.png \
   /path/to/artwork_print_cmyk.pdf \
   --bleed-mm 3 --bleed-mode mirror --crop-marks --region auto
 ```
 
 - `--region auto` uses OS locale first (so traveling users keep their home standard: Asia `JapanColor`, EU `FOGRA39`, NA `GRACoL`) and warns if locale and timezone differ. Override with `--region asia|eu|na` or `--icc-profile`.
+- `export_cmyk_pdf.py` writes `TrimBox`/`BleedBox`, normalizes black text and QR codes to single-channel `100% K` pure black, and runs automated `pikepdf` preflight (verifying PDF 1.3, `OutputIntents`, 0 fonts, 0 `DeviceRGB`, and 0 `SMask`).
 - Deliver `<stem>_print_bleed.svg` + `<stem>_print_cmyk.pdf` for Vector/Hybrid layouts, or `<stem>_print_cmyk.pdf` (plus optional CMYK TIFF and 300/150 DPI print-size report) for Direct Raster Prepress.

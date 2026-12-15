@@ -59,6 +59,7 @@ agy plugin install https://github.com/sylphlin/raster-to-print
 > **요구 사항**: Python 3.10+ 및 [uv](https://docs.astral.sh/uv/)(필요한 Python 패키지를 자동으로 로드하므로 수동 `pip install`이나 Rust가 필요 없음). CMYK PDF/X-1a 내보내기 시에만 Ghostscript와 ICC 프로파일이 필요합니다.
 > - **macOS**: `brew install ghostscript`
 > - **Linux (Debian/Ubuntu)**: `sudo apt-get install -y ghostscript icc-profiles`
+> - **Windows**: **WSL2**를 통해 실행하세요(위 Linux 설치 방법 참조).
 > - **브라우저(선택 사항)**: Chrome / Chromium이 없으면 자동으로 `resvg-py`(미리보기)와 `cairosvg`(PDF)로 폴백합니다.
 
 ### 2. Antigravity에서 실행
@@ -203,8 +204,6 @@ raster-to-print/
 │   ├── logo.svg                 # Plugin 벡터 아이콘
 │   ├── overview.png             # 출력 개요 미리보기 이미지
 │   └── before-after.png         # 확대 Before / After 비교 이미지
-├── rules/
-│   └── AGENTS.md                # 패키지된 클라이언트 실행 규칙
 ├── skills/
 │   └── raster-to-print/
 │       ├── SKILL.md             # Agent Skill 명세서

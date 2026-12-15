@@ -59,6 +59,7 @@ agy plugin install https://github.com/sylphlin/raster-to-print
 > **Requirements**: Python 3.10+ and [uv](https://docs.astral.sh/uv/) (all Python dependencies load on demand—no manual `pip install` or Rust compiler required). Ghostscript and ICC profiles are only needed for CMYK PDF/X-1a export:
 > - **macOS**: `brew install ghostscript`
 > - **Linux (Debian/Ubuntu)**: `sudo apt-get install -y ghostscript icc-profiles`
+> - **Windows**: Supported via **WSL2** (using the Linux instructions above).
 > - **Browser (optional)**: Falls back automatically to `resvg-py` (previews) and `cairosvg` (PDF) when Chrome / Chromium is absent.
 
 ### 2. Run in Antigravity
@@ -203,8 +204,6 @@ raster-to-print/
 │   ├── logo.svg                 # Plugin vector icon
 │   ├── overview.png             # Output overview preview
 │   └── before-after.png         # Zoomed before/after detail comparison
-├── rules/
-│   └── AGENTS.md                # Packaged client execution invariants
 ├── skills/
 │   └── raster-to-print/
 │       ├── SKILL.md             # Agent Skill specification

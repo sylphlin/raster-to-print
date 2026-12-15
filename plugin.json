@@ -3,13 +3,13 @@
   "name": "raster-to-print",
   "displayName": "Raster to Print",
   "version": "1.0.0",
-  "category": "productivity",
+  "category": "design",
   "logo": "assets/logo.svg",
-  "description": "Convert high-resolution raster posters, flyers, and infographics into print-ready vector files. Combines VTracer stacked-spline logo tracing, sharp QR code preservation, cross-platform FontTools + HarfBuzz text outlining, configurable full-bleed with corner crop marks, and Ghostscript + pikepdf CMYK PDF/X-1a export.",
+  "description": "Convert high-resolution raster posters, flyers, and infographics into print-ready outlined SVGs and CMYK PDF/X-1a files with VTracer logo tracing, sharp 90-degree QR codes, FontTools text outlining, full bleed, and crop marks.",
   "suggestedPrompts": [
-    "/raster-to-print @poster_highres.png",
-    "Convert @poster_highres.png to an outlined print SVG only.",
-    "Convert @rollup_banner.png for printing with 10 mm bleed and no crop marks."
+    "Convert my high-resolution poster PNG into a print-ready outlined SVG and CMYK PDF/X-1a.",
+    "Convert a raster flyer into an Adobe Illustrator-ready 100% outlined SVG only.",
+    "Prepare a roll-up banner image for commercial printing with 10 mm bleed and no crop marks."
   ],
   "author": {
     "name": "sylphlin",
@@ -20,6 +20,8 @@
   "license": "MIT",
   "keywords": [
     "raster-to-print",
+    "design",
+    "productivity",
     "svg",
     "pdf-x-1a",
     "cmyk",

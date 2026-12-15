@@ -6,8 +6,9 @@
       <stop offset="100%" stop-color="#EC4899"/>
     </linearGradient>
   </defs>
-  <rect x="8" y="8" width="112" height="112" rx="24" fill="url(#g)"/>
-  <rect x="28" y="28" width="72" height="72" rx="8" fill="none" stroke="#FFFFFF" stroke-width="5"/>
-  <path d="M20,28 H26 M28,20 V26 M102,28 H108 M100,20 V26 M20,100 H26 M28,102 V108 M102,100 H108 M100,102 V108" stroke="#FFFFFF" stroke-width="4" stroke-linecap="round"/>
-  <path d="M46,82 L64,44 L82,82 M52,70 H76" fill="none" stroke="#FFFFFF" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="12" y="12" width="104" height="104" rx="22" fill="#4F46E5"/>
+  <rect x="12" y="12" width="104" height="104" rx="22" fill="url(#g)"/>
+  <rect x="31" y="31" width="66" height="66" rx="7" fill="none" stroke="#FFFFFF" stroke-width="4.8"/>
+  <path d="M23,31 H28 M31,23 V28 M100,31 H105 M97,23 V28 M23,97 H28 M31,100 V105 M100,97 H105 M97,100 V105" stroke="#FFFFFF" stroke-width="3.8" stroke-linecap="round"/>
+  <path d="M48,80 L64,46 L80,80 M53,69 H75" fill="none" stroke="#FFFFFF" stroke-width="5.6" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>
