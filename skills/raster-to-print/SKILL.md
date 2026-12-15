@@ -11,7 +11,7 @@ Convert a high-resolution raster poster, flyer, or infographic into a print-read
 
 1. **Read-Only Bundled Scripts**: Resolve `<SKILL_DIR>` to the directory containing this `SKILL.md` file. Treat all files under `<SKILL_DIR>` (especially `<SKILL_DIR>/scripts/*.py`) as strictly read-only black-box CLI executables. NEVER read them to patch them, and NEVER edit or overwrite any plugin file during task execution. If a script fails or emits a warning, adjust your CLI arguments, crop coordinates, or the generated SVG in the user's working directory instead, or report the error to the user.
 2. **Source Resolution & Photo Guard**: Always run `inspect_image.py` first. If the image was downscaled by a chat upload (blurry small text or unreadable QR code), stop immediately and ask for `@file` or the local path to the high-resolution original. NEVER vectorize pure photographs, paintings, or photorealistic 3D renders, and NEVER trace local photo regions with `vtracer`.
-3. **Logo & Verification Gate**: NEVER use `<text>` for brand logos or wordmarks. Run `finalize_svg.py --source-image <original>`, inspect the generated `preview_tile_r*_c*.png` tiles (and `<stem>_diff.png` on any warning), and resolve every `[Logo Fidelity FAIL]`, `[Overlap WARNING]`, or `[Visual Diff WARNING]` before running `export_cmyk_pdf.py`.
+3. **Logo, QR & Verification Gate**: NEVER use `<text>` for brand logos or wordmarks, and NEVER blindly regenerate a generic QR code to replace a branded/logo QR code. Run `finalize_svg.py --source-image <original>`, inspect the generated `preview_tile_r*_c*.png` tiles (and `<stem>_diff.png` on any warning), and resolve every `[Logo Fidelity FAIL]`, `[Overlap WARNING]`, `[Visual Diff WARNING]`, or `[QR Parity FAIL]` before running `export_cmyk_pdf.py`.
 
 ## Prerequisites
 
@@ -23,12 +23,12 @@ Convert a high-resolution raster poster, flyer, or infographic into a print-read
 
 ### Step 1: Inspect Resolution, Decode QR Codes & Visually Assess Content
 
-Run `scripts/inspect_image.py` to check dimensions, decode QR codes, and save adaptive 2D whitespace-aligned tiles (`1xN` tall, `Mx1` wide, `NxN` large square, resized to `1536 px` per tile for high-resolution multimodal vision token budgets):
+Run `scripts/inspect_image.py` to check dimensions, decode QR codes with multi-strategy fallback (`zxing-cpp` preferred, OpenCV fallback) and bounding boxes, save an optional ground-truth JSON manifest (`--json`), and slice adaptive 2D whitespace-aligned tiles (`1xN` tall, `Mx1` wide, `NxN` large square, resized to `1536 px` per tile for high-resolution multimodal vision token budgets):
 
 ```bash
-uv run --with pillow --with numpy --with opencv-python-headless \
+uv run --with pillow --with numpy --with opencv-python-headless --with zxing-cpp \
   python3 <SKILL_DIR>/scripts/inspect_image.py \
-  --image /path/to/original.png --crop-dir /tmp/svg_tiles
+  --image /path/to/original.png --crop-dir /tmp/svg_tiles --json /tmp/source_inspect.json
 ```
 
 - **Downscaled Upload Guard**: If the image was downscaled by a chat upload (blurry small text or unreadable QR code), stop and ask the user for `@file` or the local path to the high-resolution original.
@@ -43,38 +43,41 @@ Use an **Optical 3-Tier Strategy** to minimize font dependency and preserve exac
 
 1. **Backgrounds & Smooth Gradients**: Reconstruct solid backgrounds, cards, and smooth gradients as native SVG `<rect>` / `<linearGradient>` elements in Step 3 so gradients print without banding and extend cleanly into `3 mm` bleed.
 2. **Trace-First Foreground (Default for Logos, Icons, Headlines & Crisp Text)**:
-   - Trace **all** brand logos, partner marks, icons, headlines, subheadings, labels, and crisp body text directly with `scripts/trace_region.py --mode vtracer --colors 8` (automatically removes flat or linear-gradient backgrounds, applies `2×`/`4×` sub-pixel supersampling, measures physical `stroke_px`, and runs `resvg-py` fidelity verification).
+   - Trace **all** brand logos, partner marks, icons, headlines, subheadings, labels, and crisp body text directly with `scripts/trace_region.py --mode vtracer --colors 8 --out /tmp/traces/<name>.svgfrag` (writes path geometry straight to disk and prints a compact 1-line summary to avoid stdout token bloat; optionally pass `--id <group_id>` for Illustrator layer organization).
    - Leave 40–60 px margin around bounding boxes so ascenders (`b`, `d`, `h`, `l`) and descenders (`g`, `p`, `q`, `y`) are never clipped.
-   - Keep the traced `<g>` whenever `stderr` reports `[Logo Fidelity PASS]` and `stroke >= 2.8px` (zero font dependency).
-   - Use `--mode dark` (straight polygons, no `--smooth`) for QR code modules so corners stay 90° crisp.
+   - Keep the traced fragment whenever `stderr` reports `[Logo Fidelity PASS]` and `stroke >= 2.8px` (zero font dependency).
+   - **QR Codes (Preserve Branded Artwork)**:
+     - **Branded / Logo / Colored QR codes**: NEVER replace with a generic regenerated QR code. Trace faithfully with `--mode vtracer --sharp --colors 8 --out /tmp/traces/qr.svgfrag` (uses sharp 90° polygon modules and low speckle filtering while keeping original center brand logos, custom eyes, and colors intact).
+     - **Plain monochrome QR codes**: Use `--mode dark --sharp --tolerance 0.1 --out /tmp/traces/qr.svgfrag` (straight 90° polygons, no `--smooth`). Only if a heavily compressed low-res monochrome QR code still fails parity verification (and has no center logo), ask the user before clean vector re-generation.
 3. **Font Outlining Fallback (Last Resort Only for Micro / Blurry / AI-Glitched Text)**:
    - Fall back to `<text>` in Step 3 **ONLY** when `trace_region.py` emits `[Traceability WARN]` (`stroke < 2.8px`), `[Logo Fidelity FAIL]`, or when tiny source text is blurred or contains AI-generated glyph artifacts that require clean re-typesetting. NEVER use `<text>` for brand logos or wordmarks.
 
 ```bash
 uv run --with pillow --with numpy --with scikit-image --with vtracer --with resvg-py \
   python3 <SKILL_DIR>/scripts/trace_region.py \
-  --image /path/to/original.png --x 1500 --y 280 --w 1300 --h 240 --mode vtracer --colors 8
+  --image /path/to/original.png --x 1500 --y 280 --w 1300 --h 240 \
+  --mode vtracer --colors 8 --id hero-headline --out /tmp/traces/hero_headline.svgfrag
 ```
 
-### Step 3: Build the Layered Vector SVG
+### Step 3: Build the Compact Skeleton SVG (`poster_raw.svg`)
 
 1. Set `viewBox="0 0 <W> <H>"` and 300 DPI physical dimensions (`width_mm = W / 300 * 25.4`, `height_mm = H / 300 * 25.4`).
 2. Group elements into named `<g id="layer-...">` layers (`layer-background`, `layer-header`, `layer-hero`, `layer-cards`, `layer-footer`, `layer-qr-code`).
-3. Embed all traced `<g>` foreground groups from Step 2 over native SVG solid/gradient backgrounds.
+3. Keep `poster_raw.svg` compact and editable (typically 5–15 KB): reference every Step 2 fragment via `<g id="layer-hero" data-include="traces/hero.svgfrag"/>` (or `<!-- INCLUDE: traces/qr.svgfrag -->`) over native SVG solid/gradient backgrounds instead of pasting large `<path>` blobs inline. Keep transforms on the traced fragment itself; use the outer `<g data-include>` for `id`, `clip-path`, and `opacity`. *(If you need an intermediate assembled SVG outside Step 4, run `python3 <SKILL_DIR>/scripts/assemble_svg.py poster_raw.svg assembled.svg`.)*
 4. For any last-resort micro-text fallback `<text>` elements, match font weight (`300`/`400`/`500`/`700`), keep multi-color lines in a single `<text>` with `<tspan>` children, and set `textLength` to lock exact original line widths.
 
-### Step 4: Finalize SVG & Visual / QR Gate (`finalize_svg.py`)
+### Step 4: Finalize SVG & Visual / QR Parity Gate (`finalize_svg.py`)
 
-Run `scripts/finalize_svg.py` with `--source-image` to check traced-group vs. text bounding-box overlaps, outline any fallback `<text>` elements (`0` `<text>` remaining; pass `--font-dir` for brand fonts and `--font-style sans|serif`), extend full-bleed background (`--bleed-mm 3`), add corner crop marks (`--crop-marks` default), render a browser-free `resvg-py` preview PNG plus adaptive 2D whitespace-aligned tiles (`<stem>_preview_tile_r*_c*.png`), run two-tier visual diff verification against the source image, and verify QR code decoding in a single pass:
+Run `scripts/finalize_svg.py` with `--source-image` (and optional `--qr-manifest /tmp/source_inspect.json`). It leaves `poster_raw.svg` untouched (non-destructive workflow for fast QA edits), automatically resolves all `data-include` / `INCLUDE` directives in memory, checks traced-group vs. text overlaps, outlines any fallback `<text>` elements (`0` `<text>` remaining; pass `--font-dir` for brand fonts and `--font-style sans|serif`), extends full-bleed background (`--bleed-mm 3`), adds corner crop marks (`--crop-marks` default), renders a browser-free `resvg-py` preview PNG plus adaptive 2D tiles (`<stem>_preview_tile_r*_c*.png`), runs two-tier visual diff verification, and enforces **automated QR payload parity verification** against the source image:
 
 ```bash
-uv run --with fonttools --with uharfbuzz --with resvg-py --with pillow --with numpy --with opencv-python-headless \
+uv run --with fonttools --with uharfbuzz --with resvg-py --with pillow --with numpy --with opencv-python-headless --with zxing-cpp \
   python3 <SKILL_DIR>/scripts/finalize_svg.py \
-  /path/to/poster_raw.svg --source-image /path/to/original.png --bleed-mm 3 --crop-marks
+  /path/to/poster_raw.svg --source-image /path/to/original.png --qr-manifest /tmp/source_inspect.json --bleed-mm 3 --crop-marks
 ```
 
-- **Act on `[Overlap WARNING]` and `[Visual Diff WARNING]`**: If `finalize_svg.py` reports a traced-vs-text overlap or a `[Visual Diff WARNING]` (check the generated `<stem>_diff.png` red diff heatmap), fix the crop/transform or layout in Steps 2–3 and re-run before exporting PDF.
-- **Inspect High-Res 2D Preview Tiles**: Whenever `<stem>_preview_tile_r*_c*.png` files are generated (tall posters, wide banners, or large square boards), ALWAYS inspect the tiles (not just the compressed full overview) to confirm zero ghosted/double-drawn glyphs, zero text overlap, accurate logos, and valid `[QR Verify PASS]`. Fix any issues in Steps 2–3 before exporting PDF.
+- **Act on `[Overlap WARNING]`, `[Visual Diff WARNING]`, and `[QR Parity FAIL]`**: `finalize_svg.py` finishes writing all preview tiles and `<stem>_diff.png` so you can diagnose issues and edit the compact `poster_raw.svg` or re-trace individual fragments in Steps 2–3. Resolve every warning and confirm `[QR Parity PASS]` (or verify standalone via `inspect_image.py --image <preview.png> --verify-qr-against <source_inspect.json>`) before running Step 5.
+- **Inspect High-Res 2D Preview Tiles**: Whenever `<stem>_preview_tile_r*_c*.png` files are generated (tall posters, wide banners, or large square boards), ALWAYS inspect the tiles (not just the compressed full overview) to confirm zero ghosted/double-drawn glyphs, zero text overlap, accurate logos, intact center QR logos, and valid `[QR Parity PASS]`. Fix any issues in Steps 2–3 before exporting PDF.
 
 ### Step 5: Export CMYK PDF/X-1a & Preflight (`export_cmyk_pdf.py`)
 

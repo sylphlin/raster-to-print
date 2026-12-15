@@ -10,6 +10,7 @@ Features:
 """
 
 import argparse
+import html
 import io
 import os
 import re
@@ -281,12 +282,15 @@ def _run_vtracer_pass(
     max_colors: int,
     scale: int,
     threshold_scale: float,
+    sharp: bool = False,
+    group_id: str | None = None,
 ) -> tuple[str, np.ndarray, float, bool, bool, np.ndarray]:
     """Execute one vtracer pass at the chosen supersample scale and threshold multiplier."""
     import vtracer
 
+    resample = Image.Resampling.NEAREST if sharp else Image.Resampling.BICUBIC
     work_img = (
-        crop_rgba.resize((crop_rgba.width * scale, crop_rgba.height * scale), Image.Resampling.BICUBIC)
+        crop_rgba.resize((crop_rgba.width * scale, crop_rgba.height * scale), resample)
         if scale > 1
         else crop_rgba
     )
@@ -299,11 +303,11 @@ def _run_vtracer_pass(
     cfg = vtracer.Config(
         clustering="color-cluster",
         hierarchical="stacked",
-        mode="spline",
-        filter_speckle=4 * scale,
+        mode="polygon" if sharp else "spline",
+        filter_speckle=max(1, scale) if sharp else 4 * scale,
         color_precision=6,
         layer_difference=16,
-        corner_threshold=60,
+        corner_threshold=45 if sharp else 60,
         max_colors=max_colors,
     )
     svg_str = vtracer.convert_pixels(rgba.tobytes(), work_img.width, work_img.height, cfg)
@@ -315,7 +319,8 @@ def _run_vtracer_pass(
         transform = f"translate({offset_x},{offset_y}) scale({1.0 / scale:.4f})"
     else:
         transform = f"translate({offset_x},{offset_y})"
-    return f'<g transform="{transform}">\n    {inner}\n  </g>', bg_rgb, thr, is_trans, is_grad, fg_mask
+    id_attr = f' id="{html.escape(group_id, quote=True)}"' if group_id else ""
+    return f'<g{id_attr} transform="{transform}">\n    {inner}\n  </g>', bg_rgb, thr, is_trans, is_grad, fg_mask
 
 
 def _fidelity_score(metrics: dict[str, float | bool]) -> float:
@@ -330,13 +335,22 @@ def trace_vtracer(
     offset_y: int,
     max_colors: int,
     diff_out: str | None = None,
+    sharp: bool = False,
+    group_id: str | None = None,
 ) -> str:
     """Trace a foreground region with adaptive/gradient removal, auto-supersampling, and fidelity verification."""
     crop_rgba = crop.convert("RGBA")
     scale = choose_supersample_scale(crop_rgba.width, crop_rgba.height)
 
     best_svg, best_bg, best_thr, best_trans, best_grad, best_mask = _run_vtracer_pass(
-        crop_rgba, offset_x, offset_y, max_colors, scale, threshold_scale=1.0
+        crop_rgba,
+        offset_x,
+        offset_y,
+        max_colors,
+        scale,
+        threshold_scale=1.0,
+        sharp=sharp,
+        group_id=group_id,
     )
     best_metrics = verify_trace_fidelity(
         crop_rgba, best_svg, offset_x, offset_y, best_bg, best_thr, best_trans, best_grad
@@ -352,7 +366,14 @@ def trace_vtracer(
 
         if retry_scale is not None:
             cand_svg, cand_bg, cand_thr, cand_trans, cand_grad, cand_mask = _run_vtracer_pass(
-                crop_rgba, offset_x, offset_y, max_colors, scale, threshold_scale=retry_scale
+                crop_rgba,
+                offset_x,
+                offset_y,
+                max_colors,
+                scale,
+                threshold_scale=retry_scale,
+                sharp=sharp,
+                group_id=group_id,
             )
             cand_metrics = verify_trace_fidelity(
                 crop_rgba, cand_svg, offset_x, offset_y, cand_bg, cand_thr, cand_trans, cand_grad
@@ -422,16 +443,20 @@ def trace_region(
     smooth: bool,
     max_colors: int = 8,
     diff_out: str | None = None,
+    sharp: bool = False,
+    group_id: str | None = None,
 ) -> str:
     """Extract vector paths from the cropped image region."""
     Image.MAX_IMAGE_PIXELS = None
     img = Image.open(image_path).convert("RGBA")
     crop = img.crop((x, y, x + w, y + h))
     if mode == "vtracer":
-        return trace_vtracer(crop, x, y, max_colors, diff_out=diff_out)
+        return trace_vtracer(crop, x, y, max_colors, diff_out=diff_out, sharp=sharp, group_id=group_id)
     arr = np.array(crop.convert("RGB"), dtype=np.float32)
     mask = build_mask(arr, mode)
-    svg_path = trace_contours_to_svg(mask, x, y, fill, tolerance, smooth)
+    eff_tol = min(tolerance, 0.15) if sharp else tolerance
+    eff_smooth = False if sharp else smooth
+    svg_path = trace_contours_to_svg(mask, x, y, fill, eff_tol, eff_smooth)
     _fg_mask, bg_rgb, thr, is_trans, is_grad = extract_bg_and_mask(crop)
     metrics = verify_trace_fidelity(crop, svg_path, x, y, bg_rgb, thr, is_trans, is_grad, diff_out=diff_out)
     if metrics is not None:
@@ -441,7 +466,22 @@ def trace_region(
             f"AreaRatio={metrics['area_ratio']:.2f} | MAE={metrics['mae']:.1f} | mode={mode}",
             file=sys.stderr,
         )
+    if group_id and svg_path:
+        return f'<g id="{html.escape(group_id, quote=True)}">\n  {svg_path}\n</g>'
     return svg_path
+
+
+def write_fragment_file(out_path: str, svg_fragment: str) -> tuple[int, int]:
+    """Write traced SVG fragment to disk and return (path_count, byte_count)."""
+    parent = os.path.dirname(os.path.abspath(out_path))
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    payload = svg_fragment if svg_fragment.endswith("\n") else f"{svg_fragment}\n"
+    encoded = payload.encode("utf-8")
+    with open(out_path, "wb") as f:
+        f.write(encoded)
+    path_count = len(re.findall(r"<path\b", svg_fragment))
+    return path_count, len(encoded)
 
 
 def main() -> None:
@@ -460,24 +500,39 @@ def main() -> None:
     parser.add_argument("--colors", type=int, default=8, help="Max quantized colors for vtracer mode")
     parser.add_argument("--tolerance", type=float, default=0.5, help="Polygon simplification tolerance")
     parser.add_argument("--smooth", action="store_true", help="Use quadratic Bezier smoothing")
+    parser.add_argument(
+        "--sharp",
+        action="store_true",
+        help="Use sharp 90-degree polygon tracing and low speckle filtering (ideal for colored/branded QR codes)",
+    )
+    parser.add_argument("--id", dest="group_id", default=None, help="Optional semantic id attribute for outer <g>")
+    parser.add_argument("-o", "--out", default=None, help="Write SVG fragment to file and print compact summary")
     parser.add_argument("--diff-out", default=None, help="Optional path to save 3-panel visual diff PNG")
     args = parser.parse_args()
 
-    print(
-        trace_region(
-            args.image,
-            args.x,
-            args.y,
-            args.w,
-            args.h,
-            args.mode,
-            args.fill,
-            args.tolerance,
-            args.smooth,
-            args.colors,
-            diff_out=args.diff_out,
-        )
+    svg_fragment = trace_region(
+        args.image,
+        args.x,
+        args.y,
+        args.w,
+        args.h,
+        args.mode,
+        args.fill,
+        args.tolerance,
+        args.smooth,
+        args.colors,
+        diff_out=args.diff_out,
+        sharp=args.sharp,
+        group_id=args.group_id,
     )
+    if args.out:
+        path_count, byte_count = write_fragment_file(args.out, svg_fragment)
+        print(
+            f"Saved SVG fragment: {args.out} | mode={args.mode} | paths={path_count} | "
+            f"bytes={byte_count} | bbox=({args.x},{args.y},{args.w},{args.h})"
+        )
+    else:
+        print(svg_fragment)
 
 
 if __name__ == "__main__":

@@ -2,12 +2,15 @@
 
 import contextlib
 import io
+import json
 import os
 import sys
 import tempfile
 import unittest
 from unittest import mock
 
+import cv2
+import numpy as np
 import pikepdf
 import resvg_py
 from PIL import Image, ImageDraw
@@ -18,6 +21,7 @@ SCRIPTS_DIR = os.path.abspath(
 if SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, SCRIPTS_DIR)
 
+import assemble_svg  # noqa: E402
 import export_cmyk_pdf  # noqa: E402
 import finalize_svg  # noqa: E402
 import inspect_image  # noqa: E402
@@ -515,6 +519,328 @@ class TestCMYKPdfLinuxFixes(unittest.TestCase):
                 with Image.open(out_tif) as verified_tif:
                     self.assertEqual(verified_tif.mode, "CMYK")
                     self.assertTrue(verified_tif.info.get("icc_profile"))
+
+
+class TestTokenEfficientAssembly(unittest.TestCase):
+    """Verify trace_region --out/--id/--sharp, assemble_svg.py, outline -o, and finalize_svg auto-assembly."""
+
+    def test_trace_region_out_id_and_sharp(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            img_path = os.path.join(tmp, "icon.png")
+            frag_path = os.path.join(tmp, "traces", "hero.svgfrag")
+            img = Image.new("RGB", (180, 120), "white")
+            draw = ImageDraw.Draw(img)
+            draw.rectangle((20, 20, 80, 100), fill="#1a73e8")
+            draw.rectangle((100, 20, 160, 100), fill="#ea4335")
+            img.save(img_path)
+
+            stdout_buf = io.StringIO()
+            stderr_buf = io.StringIO()
+            argv = [
+                "trace_region.py",
+                "--image",
+                img_path,
+                "--x",
+                "0",
+                "--y",
+                "0",
+                "--w",
+                "180",
+                "--h",
+                "120",
+                "--mode",
+                "vtracer",
+                "--colors",
+                "4",
+                "--sharp",
+                "--id",
+                "layer-hero-badge",
+                "--out",
+                frag_path,
+            ]
+            with mock.patch.object(sys, "argv", argv), contextlib.redirect_stdout(stdout_buf), contextlib.redirect_stderr(stderr_buf):
+                trace_region.main()
+
+            summary = stdout_buf.getvalue().strip()
+            self.assertLess(len(summary), 220)
+            self.assertIn("Saved SVG fragment:", summary)
+            self.assertIn("mode=vtracer", summary)
+            self.assertIn("bbox=(0,0,180,120)", summary)
+            self.assertTrue(os.path.isfile(frag_path))
+
+            with open(frag_path, encoding="utf-8") as f:
+                frag = f.read()
+            self.assertIn('id="layer-hero-badge"', frag)
+            self.assertIn('transform="translate(0,0)', frag)
+            # Polygon (--sharp) mode should not emit cubic Bezier curves inside paths
+            self.assertNotIn(" C ", frag)
+
+            # Verify finalize_svg still detects traced group boxes when id="..." precedes transform="..."
+            boxes = finalize_svg.extract_traced_group_boxes(f"<svg>{frag}</svg>")
+            self.assertEqual(len(boxes), 1)
+
+    def test_assemble_svg_directives_and_error_cases(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            traces_dir = os.path.join(tmp, "traces")
+            os.makedirs(traces_dir)
+            frag_a = os.path.join(traces_dir, "hero.svgfrag")
+            frag_b = os.path.join(traces_dir, "qr.svgfrag")
+            with open(frag_a, "w", encoding="utf-8") as f:
+                f.write('<g transform="translate(10,20)"><path d="M0,0 L40,0 L40,40 L0,40 Z" fill="#1a73e8"/></g>')
+            with open(frag_b, "w", encoding="utf-8") as f:
+                f.write('<path d="M80,80 L100,80 L100,100 L80,100 Z" fill="#000000"/>')
+
+            layout_svg = os.path.join(tmp, "layout.svg")
+            out_svg = os.path.join(tmp, "assembled.svg")
+            with open(layout_svg, "w", encoding="utf-8") as f:
+                f.write(
+                    '<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 200 200">\n'
+                    '  <g id="layer-hero" opacity="0.9" data-include="traces/hero.svgfrag"/>\n'
+                    "  <!-- INCLUDE: traces/qr.svgfrag -->\n"
+                    "</svg>\n"
+                )
+
+            count, byte_count = assemble_svg.assemble_svg_file(layout_svg, out_svg)
+            self.assertEqual(count, 2)
+            self.assertGreater(byte_count, 100)
+            with open(out_svg, encoding="utf-8") as f:
+                assembled = f.read()
+            self.assertNotIn("data-include", assembled)
+            self.assertNotIn("INCLUDE:", assembled)
+            self.assertIn('<g id="layer-hero" opacity="0.9">', assembled)
+            self.assertIn('fill="#1a73e8"', assembled)
+            self.assertIn('fill="#000000"', assembled)
+
+            # Missing fragment must fail fast
+            bad_layout = '<svg xmlns="http://www.w3.org/2000/svg"><g data-include="traces/missing.svgfrag"/></svg>'
+            with self.assertRaises(SystemExit) as ctx_miss:
+                assemble_svg.assemble_svg_text(bad_layout, tmp)
+            self.assertIn("not found", str(ctx_miss.exception))
+
+            # Malformed XML must fail fast
+            broken_frag = os.path.join(traces_dir, "broken.svgfrag")
+            with open(broken_frag, "w", encoding="utf-8") as f:
+                f.write("<g><path d='M0,0'")
+            broken_layout = '<svg xmlns="http://www.w3.org/2000/svg"><g data-include="traces/broken.svgfrag"/></svg>'
+            with self.assertRaises(SystemExit) as ctx_xml:
+                assemble_svg.assemble_svg_text(broken_layout, tmp)
+            self.assertIn("not well-formed XML", str(ctx_xml.exception))
+
+    def test_outline_svg_text_dash_o_alias_and_conflict(self) -> None:
+        candidates = outline_svg_text.collect_font_files()
+        latin = outline_svg_text.find_system_font(candidates, outline_svg_text.PREFERRED_LATIN_PATTERNS)
+        if not latin:
+            self.skipTest("No local Latin font available")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            in_svg = os.path.join(tmp, "editable.svg")
+            out_svg = os.path.join(tmp, "outlined.svg")
+            raw = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 100"><text x="20" y="60" font-size="32">Hello</text></svg>'
+            with open(in_svg, "w", encoding="utf-8") as f:
+                f.write(raw)
+
+            argv = ["outline_svg_text.py", in_svg, "-o", out_svg, "--latin-font", latin, "--cjk-font", latin]
+            with mock.patch.object(sys, "argv", argv), contextlib.redirect_stdout(io.StringIO()):
+                outline_svg_text.main()
+
+            with open(in_svg, encoding="utf-8") as f:
+                self.assertIn("<text ", f.read())
+            with open(out_svg, encoding="utf-8") as f:
+                out_content = f.read()
+                self.assertNotIn("<text", out_content)
+                self.assertIn("<path ", out_content)
+
+            # Passing both positional output_svg and -o must raise argparse error
+            conflict_argv = ["outline_svg_text.py", in_svg, out_svg, "-o", out_svg]
+            with mock.patch.object(sys, "argv", conflict_argv), contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit) as ctx:
+                    outline_svg_text.main()
+                self.assertEqual(ctx.exception.code, 2)
+
+
+class TestQRDetectionAndParityGate(unittest.TestCase):
+    """Verify small-QR multi-strategy detection, branded logo QR preservation, and parity gate."""
+
+    def _make_qr_image(self, payload: str, target_px: int, with_center_logo: bool = False) -> Image.Image:
+        params = cv2.QRCodeEncoder_Params()
+        params.correction_level = cv2.QRCODE_ENCODER_CORRECT_LEVEL_H
+        enc = cv2.QRCodeEncoder.create(params)
+        matrix = enc.encode(payload)
+        # Add 4-module white quiet zone
+        padded = cv2.copyMakeBorder(matrix, 4, 4, 4, 4, cv2.BORDER_CONSTANT, value=255)
+        scaled = cv2.resize(padded, (target_px, target_px), interpolation=cv2.INTER_NEAREST)
+        rgb = cv2.cvtColor(scaled, cv2.COLOR_GRAY2RGB)
+        img = Image.fromarray(rgb, mode="RGB")
+        if with_center_logo:
+            draw = ImageDraw.Draw(img)
+            # Draw a crisp 20% center brand badge (red outer square + blue inner circle) within EC-H tolerance
+            cx, cy = target_px // 2, target_px // 2
+            half = max(6, int(target_px * 0.10))
+            draw.rectangle((cx - half - 2, cy - half - 2, cx + half + 2, cy + half + 2), fill="#ffffff")
+            draw.rectangle((cx - half, cy - half, cx + half, cy + half), fill="#ea4335")
+            inner = max(3, half // 2)
+            draw.ellipse((cx - inner, cy - inner, cx + inner, cy + inner), fill="#1a73e8")
+        return img
+
+    def test_small_qr_on_dark_poster_detected_without_manual_crop_and_json_manifest(self) -> None:
+        payload = "https://github.com/sylphlin/raster-to-print"
+        poster = Image.new("RGB", (768, 1024), (16, 22, 38))
+        draw = ImageDraw.Draw(poster)
+        draw.rectangle((40, 40, 728, 180), fill=(30, 58, 138))
+        draw.rectangle((40, 220, 728, 780), fill=(24, 34, 58))
+        # Embed a small 84x84 px QR card in the bottom-right corner
+        qr_img = self._make_qr_image(payload, target_px=84, with_center_logo=False)
+        poster.paste(qr_img, (630, 890))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            poster_path = os.path.join(tmp, "dark_poster.png")
+            json_path = os.path.join(tmp, "inspect.json")
+            poster.save(poster_path)
+
+            # Test OpenCV fallback path directly so this passes even without zxing-cpp installed
+            opencv_hits = inspect_image.detect_qr_codes_detailed(poster_path, prefer_zxing=False)
+            self.assertTrue(opencv_hits)
+            self.assertEqual(opencv_hits[0]["payload"], payload)
+
+            # Test CLI inspection + JSON manifest export
+            stdout_buf = io.StringIO()
+            with contextlib.redirect_stdout(stdout_buf):
+                manifest = inspect_image.inspect(poster_path, crop_dir=None, json_out=json_path)
+            self.assertEqual(manifest["width"], 768)
+            self.assertEqual(manifest["height"], 1024)
+            self.assertTrue(os.path.isfile(json_path))
+            with open(json_path, encoding="utf-8") as f:
+                loaded = json.load(f)
+            self.assertEqual(loaded["qr_codes"][0]["payload"], payload)
+            self.assertIn("bbox=(", stdout_buf.getvalue())
+
+    def test_branded_qr_traced_sharp_preserves_logo_and_passes_finalize_parity_gate(self) -> None:
+        payload = "https://example.com/branded-poster?ref=print"
+        w, h = 480, 480
+        src = Image.new("RGB", (w, h), (18, 24, 38))
+        qr_x, qr_y, qr_size = 240, 240, 180
+        branded_qr = self._make_qr_image(payload, target_px=qr_size, with_center_logo=True)
+        src.paste(branded_qr, (qr_x, qr_y))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            src_path = os.path.join(tmp, "source_branded.png")
+            qr_frag = os.path.join(tmp, "traces", "qr.svgfrag")
+            layout_svg = os.path.join(tmp, "poster_raw.svg")
+            src.save(src_path)
+
+            # Trace the branded QR using --mode vtracer --sharp --out
+            traced_qr = trace_region.trace_region(
+                src_path,
+                qr_x - 4,
+                qr_y - 4,
+                qr_size + 8,
+                qr_size + 8,
+                mode="vtracer",
+                fill="#111111",
+                tolerance=0.5,
+                smooth=False,
+                max_colors=8,
+                sharp=True,
+                group_id="traced-branded-qr",
+            )
+            trace_region.write_fragment_file(qr_frag, traced_qr)
+
+            # Write a compact skeleton layout SVG with data-include
+            with open(layout_svg, "w", encoding="utf-8") as f:
+                f.write(
+                    f'<svg xmlns="http://www.w3.org/2000/svg" width="40.64mm" height="40.64mm" viewBox="0 0 {w} {h}">\n'
+                    f'  <rect x="0" y="0" width="{w}" height="{h}" fill="#121826"/>\n'
+                    f'  <rect x="{qr_x}" y="{qr_y}" width="{qr_size}" height="{qr_size}" fill="#ffffff"/>\n'
+                    '  <g id="layer-qr-code" data-include="traces/qr.svgfrag"/>\n'
+                    "</svg>\n"
+                )
+
+            # Run finalize_svg end-to-end (auto-assembles fragment, adds bleed/marks, renders preview, verifies QR parity)
+            stdout_buf = io.StringIO()
+            argv = [
+                "finalize_svg.py",
+                layout_svg,
+                "--source-image",
+                src_path,
+                "--bleed-mm",
+                "3",
+                "--crop-marks",
+            ]
+            with mock.patch.object(sys, "argv", argv), contextlib.redirect_stdout(stdout_buf):
+                finalize_svg.main()
+
+            out_log = stdout_buf.getvalue()
+            self.assertIn("[Assemble] Inlined 1 SVG fragment(s)", out_log)
+            self.assertIn("[QR Parity PASS]", out_log)
+            self.assertIn(payload, out_log)
+
+            # Editable layout_svg must remain untouched with its data-include directive
+            with open(layout_svg, encoding="utf-8") as f:
+                self.assertIn('data-include="traces/qr.svgfrag"', f.read())
+
+            # Verify center brand logo colors (red/blue) survived vector tracing in the rendered preview
+            preview_path = os.path.join(tmp, "poster_preview.png")
+            self.assertTrue(os.path.isfile(preview_path))
+            with Image.open(preview_path) as pre_img:
+                pre_arr = np.array(pre_img.convert("RGB"))
+            has_red = bool(((pre_arr[:, :, 0] > 180) & (pre_arr[:, :, 1] < 100) & (pre_arr[:, :, 2] < 100)).any())
+            has_blue = bool(((pre_arr[:, :, 2] > 180) & (pre_arr[:, :, 0] < 90)).any())
+            self.assertTrue(has_red, "Expected red center brand logo to be preserved in vector output")
+            self.assertTrue(has_blue, "Expected blue center brand logo to be preserved in vector output")
+
+            # Standalone --verify-qr-against PASS (exit 0)
+            verify_out = io.StringIO()
+            with mock.patch.object(
+                sys, "argv", ["inspect_image.py", "--image", preview_path, "--verify-qr-against", src_path]
+            ), contextlib.redirect_stdout(verify_out):
+                inspect_image.main()
+            self.assertIn("[QR Parity PASS]", verify_out.getvalue())
+
+            # Standalone --verify-qr-against FAIL (exit 2) when QR is missing/blank
+            blank_path = os.path.join(tmp, "blank_preview.png")
+            Image.new("RGB", (w, h), (18, 24, 38)).save(blank_path)
+            fail_out = io.StringIO()
+            with mock.patch.object(
+                sys, "argv", ["inspect_image.py", "--image", blank_path, "--verify-qr-against", src_path]
+            ), contextlib.redirect_stdout(fail_out):
+                with self.assertRaises(SystemExit) as ctx_fail:
+                    inspect_image.main()
+                self.assertEqual(ctx_fail.exception.code, 2)
+            self.assertIn("[QR Parity FAIL]", fail_out.getvalue())
+            self.assertIn("MISSING/UNREADABLE", fail_out.getvalue())
+
+            # Standalone --verify-qr-against FAIL (exit 2) when QR decodes to wrong URL
+            wrong_path = os.path.join(tmp, "wrong_preview.png")
+            wrong_img = Image.new("RGB", (w, h), (18, 24, 38))
+            wrong_img.paste(self._make_qr_image("https://example.com/wrong-url", target_px=qr_size), (qr_x, qr_y))
+            wrong_img.save(wrong_path)
+            mismatch_out = io.StringIO()
+            with mock.patch.object(
+                sys, "argv", ["inspect_image.py", "--image", wrong_path, "--verify-qr-against", src_path]
+            ), contextlib.redirect_stdout(mismatch_out):
+                with self.assertRaises(SystemExit) as ctx_mis:
+                    inspect_image.main()
+                self.assertEqual(ctx_mis.exception.code, 2)
+            self.assertIn("[QR Parity FAIL]", mismatch_out.getvalue())
+            self.assertIn("MISMATCH", mismatch_out.getvalue())
+
+            # finalize_svg prints [QR Parity FAIL] and still completes preview generation so Agent can fix
+            missing_qr_svg = os.path.join(tmp, "missing_qr_raw.svg")
+            with open(missing_qr_svg, "w", encoding="utf-8") as f:
+                f.write(
+                    f'<svg xmlns="http://www.w3.org/2000/svg" width="40.64mm" height="40.64mm" viewBox="0 0 {w} {h}">\n'
+                    f'  <rect x="0" y="0" width="{w}" height="{h}" fill="#121826"/>\n'
+                    "</svg>\n"
+                )
+            fail_fin_out = io.StringIO()
+            with mock.patch.object(
+                sys,
+                "argv",
+                ["finalize_svg.py", missing_qr_svg, "--source-image", src_path, "--bleed-mm", "3", "--crop-marks"],
+            ), contextlib.redirect_stdout(fail_fin_out):
+                finalize_svg.main()
+            self.assertIn("[QR Parity FAIL]", fail_fin_out.getvalue())
+            self.assertTrue(os.path.isfile(os.path.join(tmp, "missing_qr_preview.png")))
 
 
 if __name__ == "__main__":

@@ -5,6 +5,7 @@ import io
 import os
 import re
 import sys
+import tempfile
 import resvg_py
 from PIL import Image, ImageFilter
 
@@ -12,6 +13,7 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 
+import assemble_svg  # noqa: E402
 import inspect_image  # noqa: E402
 import outline_svg_text  # noqa: E402
 import trace_region  # noqa: E402
@@ -19,8 +21,8 @@ import trace_region  # noqa: E402
 MM_PER_INCH = 25.4
 _PATH_TOKEN_RE = re.compile(r"[MmLlHhVvCcQqZz]|[-+]?(?:\d*\.\d+|\d+)(?:[eE][-+]?\d+)?")
 _TRACED_G_RE = re.compile(
-    r'<g\s+transform="translate\(([-+]?\d*\.?\d+),\s*([-+]?\d*\.?\d+)\)'
-    r'(?:\s+scale\(([-+]?\d*\.?\d+)\))?">([\s\S]*?)</g>'
+    r'<g\b[^>]*\btransform="translate\(([-+]?\d*\.?\d+),\s*([-+]?\d*\.?\d+)\)'
+    r'(?:\s+scale\(([-+]?\d*\.?\d+)\))?"[^>]*>([\s\S]*?)</g>'
 )
 
 
@@ -269,6 +271,22 @@ def add_bleed_and_marks(
     return vx, vy, vw, vh
 
 
+def _crop_preview_to_trim(
+    preview_img: Image.Image,
+    bleed_vb: tuple[float, float, float, float],
+    trim_vb: tuple[float, float, float, float],
+) -> Image.Image:
+    """Crop a rendered bleed+marks preview PNG down to the exact pre-bleed trim area."""
+    bx, by, bw, bh = bleed_vb
+    tx, ty, tw, th = trim_vb
+    pw, ph = preview_img.size
+    px0 = max(0, min(pw - 1, int(round((tx - bx) / bw * pw))))
+    py0 = max(0, min(ph - 1, int(round((ty - by) / bh * ph))))
+    px1 = max(px0 + 1, min(pw, int(round((tx + tw - bx) / bw * pw))))
+    py1 = max(py0 + 1, min(ph, int(round((ty + th - by) / bh * ph))))
+    return preview_img.convert("RGB").crop((px0, py0, px1, py1))
+
+
 def verify_visual_diff(
     source_image_path: str,
     preview_img: Image.Image,
@@ -290,14 +308,8 @@ def verify_visual_diff(
     bg_white = Image.new("RGBA", src_rgba.size, (255, 255, 255, 255))
     src_rgb = Image.alpha_composite(bg_white, src_rgba).convert("RGB")
 
-    bx, by, bw, bh = bleed_vb
     tx, ty, tw, th = trim_vb
-    pw, ph = preview_img.size
-    px0 = max(0, min(pw - 1, int(round((tx - bx) / bw * pw))))
-    py0 = max(0, min(ph - 1, int(round((ty - by) / bh * ph))))
-    px1 = max(px0 + 1, min(pw, int(round((tx + tw - bx) / bw * pw))))
-    py1 = max(py0 + 1, min(ph, int(round((ty + th - by) / bh * ph))))
-    preview_trim = preview_img.convert("RGB").crop((px0, py0, px1, py1))
+    preview_trim = _crop_preview_to_trim(preview_img, bleed_vb, trim_vb)
 
     max_ref = min(1200, max(src_rgb.width, src_rgb.height))
     scale_ref = max_ref / max(1, max(src_rgb.width, src_rgb.height))
@@ -404,8 +416,9 @@ def render_preview(
     source_image: str | None = None,
     traced_boxes: list[tuple[str, float, float, float, float]] | None = None,
     diff_out: str | None = None,
-) -> None:
-    """Render SVG via resvg-py scaled for full tile clarity, slice adaptive 2D tiles, verify QR and visual diff."""
+    qr_manifest: str | None = None,
+) -> dict[str, object] | None:
+    """Render SVG via resvg-py scaled for full tile clarity, slice adaptive 2D tiles, verify QR parity and visual diff."""
     with open(svg_path, encoding="utf-8") as f:
         svg_str = f.read()
 
@@ -450,12 +463,29 @@ def render_preview(
     if tiles:
         print(f"[Preview Tiles] Saved {len(tiles)} high-res tiles ({tiles[0]} .. {tiles[-1]})")
 
-    qr_list = inspect_image.decode_qr_codes(preview_png)
-    if qr_list:
-        for idx, text in enumerate(qr_list):
-            print(f"[QR Verify PASS] QR[{idx}]: {text}")
+    qr_result: dict[str, object] | None = None
+    qr_expected_ref = qr_manifest or source_image
+    if qr_expected_ref:
+        if bleed_vb and trim_vb:
+            preview_target: Image.Image | str = _crop_preview_to_trim(img, bleed_vb, trim_vb)
+            is_trimmed = True
+        else:
+            preview_target = preview_png
+            is_trimmed = False
+        qr_result = inspect_image.verify_qr_parity(preview_target, qr_expected_ref, actual_is_trimmed=is_trimmed)
+        for line in inspect_image.format_qr_parity_report(qr_result):
+            print(line)
     else:
-        print("[QR Verify] No QR codes detected in preview.")
+        qr_list = inspect_image.detect_qr_codes_detailed(preview_png)
+        if qr_list:
+            for item in qr_list:
+                bx, by, bw, bh = item["bbox"]  # type: ignore[misc]
+                print(
+                    f"[QR Verify PASS] QR[{item['index']}]: {item['payload']} | "
+                    f"bbox=({bx},{by},{bw},{bh}) | method={item['method']}"
+                )
+        else:
+            print("[QR Verify] No QR codes detected in preview.")
 
     if source_image and bleed_vb and trim_vb:
         verify_visual_diff(
@@ -467,18 +497,31 @@ def render_preview(
             diff_out=diff_out or f"{stem}_diff.png",
             always_save_diff=diff_out is not None,
         )
+    return qr_result
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Check overlaps, outline text, add bleed/marks, and render previews.")
-    parser.add_argument("input_svg", help="Input reconstructed SVG path")
+    parser = argparse.ArgumentParser(
+        description="Assemble fragment includes, check overlaps, outline text, add bleed/marks, and verify previews."
+    )
+    parser.add_argument("input_svg", help="Input reconstructed or skeleton SVG path")
     parser.add_argument("--out-prefix", default=None, help="Output filename prefix (defaults to input stem)")
+    parser.add_argument(
+        "--base-dir",
+        default=None,
+        help="Base directory for relative data-include paths (defaults to input SVG directory)",
+    )
     parser.add_argument("--bleed-mm", type=float, default=3.0, help="Bleed width in mm (default: 3.0)")
     parser.add_argument("--crop-marks", dest="crop_marks", action="store_true", default=True)
     parser.add_argument("--no-crop-marks", dest="crop_marks", action="store_false")
     parser.add_argument("--dpi", type=float, default=300.0, help="Reference DPI if SVG lacks mm units")
     parser.add_argument("--tile-px", type=int, default=1536, help="Target long-edge px per preview tile (default: 1536)")
-    parser.add_argument("--source-image", default=None, help="Optional original raster image path for visual diff gate")
+    parser.add_argument("--source-image", default=None, help="Optional original raster image path for visual/QR diff gate")
+    parser.add_argument(
+        "--qr-manifest",
+        default=None,
+        help="Optional Step 1 inspect_image.py --json manifest for QR payload parity verification",
+    )
     parser.add_argument("--diff-out", default=None, help="Optional explicit path for 3-panel visual diff PNG")
     parser.add_argument("--cjk-font", default=None, help="Optional explicit CJK font path")
     parser.add_argument("--latin-font", default=None, help="Optional explicit Latin font path")
@@ -490,19 +533,35 @@ def main() -> None:
     outlined_svg = f"{stem}_print.svg"
     bleed_svg = f"{stem}_print_bleed.svg"
 
-    # 1. Check traced-group vs <text> overlaps before outlining
+    # 0. Automatically resolve data-include / INCLUDE directives in memory without touching input_svg
     with open(args.input_svg, encoding="utf-8") as f:
         raw_svg = f.read()
-    traced_boxes = extract_traced_group_boxes(raw_svg)
-    for warn in check_traced_text_overlaps(raw_svg):
+
+    assembled_svg = raw_svg
+    if assemble_svg.has_includes(raw_svg):
+        base_dir = os.path.abspath(args.base_dir) if args.base_dir else os.path.dirname(os.path.abspath(args.input_svg))
+        assembled_svg, frag_count = assemble_svg.assemble_svg_text(raw_svg, base_dir)
+        print(f"[Assemble] Inlined {frag_count} SVG fragment(s) ({len(assembled_svg.encode('utf-8'))} bytes)")
+
+    # 1. Check traced-group vs <text> overlaps before outlining
+    traced_boxes = extract_traced_group_boxes(assembled_svg)
+    for warn in check_traced_text_overlaps(assembled_svg):
         print(warn)
 
     # 2. Outline any fallback <text> elements (brand font-dir + multi-script CJK coverage aware)
     cjk_reg, cjk_bold, latin_reg, latin_bold = outline_svg_text.resolve_fonts_for_svg(
-        raw_svg, args.cjk_font, args.latin_font, font_dir=args.font_dir, font_style=args.font_style
+        assembled_svg, args.cjk_font, args.latin_font, font_dir=args.font_dir, font_style=args.font_style
     )
 
-    outline_svg_text.outline_svg(args.input_svg, outlined_svg, cjk_reg, cjk_bold, latin_reg, latin_bold)
+    if assembled_svg is raw_svg:
+        outline_svg_text.outline_svg(args.input_svg, outlined_svg, cjk_reg, cjk_bold, latin_reg, latin_bold)
+    else:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            tmp_assembled = os.path.join(tmp_dir, "assembled.svg")
+            with open(tmp_assembled, "w", encoding="utf-8") as f:
+                f.write(assembled_svg)
+            outline_svg_text.outline_svg(tmp_assembled, outlined_svg, cjk_reg, cjk_bold, latin_reg, latin_bold)
+
     with open(outlined_svg, encoding="utf-8") as f:
         remaining = len(re.findall(r"<text\b", f.read()))
     if remaining:
@@ -512,7 +571,7 @@ def main() -> None:
     # 3. Add bleed & corner crop marks (returns pre-bleed trim viewBox)
     trim_vb = add_bleed_and_marks(outlined_svg, bleed_svg, args.bleed_mm, args.crop_marks, args.dpi)
 
-    # 4. Render full preview + adaptive 2D tiles, verify QR, and run optional visual diff gate
+    # 4. Render full preview + adaptive 2D tiles, verify QR parity, and run optional visual diff gate
     render_preview(
         bleed_svg,
         stem,
@@ -521,6 +580,7 @@ def main() -> None:
         source_image=args.source_image,
         traced_boxes=traced_boxes,
         diff_out=args.diff_out,
+        qr_manifest=args.qr_manifest,
     )
 
 

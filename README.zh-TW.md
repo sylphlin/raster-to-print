@@ -36,7 +36,7 @@ AI 生圖工具（或遺失 `.ai` / `.psd` 原始設計檔時）手邊往往只�
 | :--- | :--- |
 | **印廠缺字體跑版、或描圖後小字糊成色塊** | 採 Trace-First 策略（清晰標題與 `>= 2.8 px` 文字直接描繪保留原字形）；極細小字退回多語系 CJK／`--font-dir` 品牌字體並 **100% 轉為向量外框**（零殘留 `<text>`） |
 | **品牌 Logo 比例走樣、相鄰色塊露白縫** | 自動去背（純色／漸層）＋`2×/4×` 超取樣＋`vtracer` 堆疊樣條曲線，並以 `resvg-py` 自動驗證還原保真度 |
-| **QR Code 邊緣圓滑化，印出來掃不到** | 獨立以 **90° 銳利直角多邊形**重建，匯出前自動透過 OpenCV 實測解碼 |
+| **QR Code 邊緣圓滑化、遺失中心品牌 Logo 或印出來掃不到** | 支援一般與品牌 Logo QR Code 以 **90° 銳利直角多邊形**描繪（`--sharp`，保留中心 Logo 與品牌色彩），並透過 `zxing-cpp`（OpenCV 備援）自動比對原圖與成品的解碼內容一致性 |
 | **沒留出血裁出白邊、缺實體尺寸與裁切線** | 自動寫入 300 DPI 實體 `mm` 尺寸、延伸四周滿版出血（預設 `3 mm`）並加上獨立圖層四角裁切線 |
 | **RGB 檔案被退件、黑字轉成四色黑套印發虛** | 匯出 `DeviceCMYK` **PDF/X-1a**（支援亞洲 `JapanColor`／歐洲 `FOGRA39`／北美 `GRACoL`），黑字與 QR 自動正規化為單色 **純黑 `100% K`**，並通過 `pikepdf` 印前體檢 |
 | **描圖重影難察覺、寫實照片硬轉毀圖** | 轉外框前自動檢查重疊、定稿執行雙層視覺差異熱圖把關；純照片／水彩油畫／3D 自動改走**高解析點陣直印**不強行向量化，局部照片絕不自動描圖 |
@@ -138,7 +138,7 @@ agy plugin install https://github.com/sylphlin/raster-to-print
 | **適用階段** | **0→1 創意生成**：從零產出全新設計，或製作網頁、簡報等螢幕用輕量向量 | **已有稿件轉完稿**：將現有點陣圖（AI 生圖或遺失原檔）高保真轉為向量與商業印刷檔 |
 | **向量純度（PNG 轉 SVG）** | **混合點陣貼片（偽純向量）**：將既有 PNG 轉成 SVG 時，遇到圖示、插畫或 QR Code 等複雜區塊，會將原圖大幅降解析為點陣 PNG 並以 base64 `<image>` 內嵌，再透過 `<clipPath>` 挖洞貼回（甚至重複內嵌多份造成檔案肥大），本質上是「向量外殼＋降解析點陣貼片」 | **100% 純向量路徑**：將既有 PNG 平面設計稿中的 Logo、圖示、標題與 90° 銳利 QR Code 全數轉為真正的向量 `<path>`，做到 **0 張內嵌點陣 `<image>`**（僅含實拍照片的混合版面才刻意保留原解析照片層），結構乾淨無重複貼片 |
 | **Logo 與字體還原度** | **Logo 易扭曲或被文字取代**：單輪重新生成路徑，複雜或非標準 Logo 容易筆畫失真，品牌字標也可能直接被改寫成一般 `<text>`。<br>**字體易不一致**：依賴字體檔渲染文字；即使支援自訂字體，實務上手邊常缺原設計師字體（或 AI 生圖本就無對應字體），導致字形風格跑掉 | **Logo 像素級描繪**：採 Trace-First 策略，品牌 Logo 與字標一律直接依原圖描繪路徑並回渲染驗證，保真度高不易變形。<br>**不需原字體也能還原**：清晰文字（`>= 2.8 px`）直接描繪保留原字形與字距；僅極細小字退回字體補建 |
-| **複雜海報與大圖輸出** | **受單輪 token 上限約束**：模型 output token 有上限（目前 65k tokens），多元素複雜海報無法全部以純向量生成，超出時容易截斷壞檔、漏字或退回點陣貼片。<br>**大圖印刷解析度有上限**：轉檔 SVG 內的降解析點陣貼片放大即起鋸齒或馬賽克；改走純點陣路線亦受解析度上限限制（目前 8K，以 3:4 `7,008 × 9,344 px` 計），300 DPI 精印約 `59 × 79 cm`（略小於 A1），150 DPI 展場輸出約 `119 × 158 cm`（約接近 2A0，仍不足以應付 3 至 6 公尺舞台背板或大型戶外輸出） | **無單輪 token 上限**：直接操作本機 SVG 檔案並由腳本寫入路徑（如同編寫 HTML 分步組裝與修改，不靠模型單輪吐出整份程式碼），多元素複雜版面都能完整轉成純向量。<br>**純向量無印刷尺寸上限**：全元件皆為純向量路徑，理論上沒有實體尺寸極限，無論 A0、數公尺舞台背板或戶外大型輸出都能等比無損放大 |
+| **複雜海報與大圖輸出** | **受單輪 token 上限約束**：模型 output token 有上限（目前 65k tokens），多元素複雜海報無法全部以純向量生成，超出時容易截斷壞檔、漏字或退回點陣貼片。<br>**大圖印刷解析度有上限**：轉檔 SVG 內的降解析點陣貼片放大即起鋸齒或馬賽克；改走純點陣路線亦受解析度上限限制（目前 8K，以 3:4 `7,008 × 9,344 px` 計），300 DPI 精印約 `59 × 79 cm`（略小於 A1），150 DPI 展場輸出約 `119 × 158 cm`（約接近 2A0，仍不足以應付 3 至 6 公尺舞台背板或大型戶外輸出） | **無單輪 token 上限**：`trace_region.py --out` 將龐大向量片段直接寫入磁碟，Agent 僅需撰寫輕量骨架 SVG（`data-include`），再由 `finalize_svg.py` / `assemble_svg.py` 在本機零 token 組裝，多元素複雜版面都能完整轉成純向量。<br>**純向量無印刷尺寸上限**：全元件皆為純向量路徑，理論上沒有實體尺寸極限，無論 A0、數公尺舞台背板或戶外大型輸出都能等比無損放大 |
 | **商業印前規格** | **文字未轉外框，無法直接送印**：原生 SVG 保留可編輯 `<text>` 與雲端字體參照（如 `@import` Google Fonts），離線 Illustrator 或印刷廠開啟易缺字跑版。<br>**缺少實體排版規格**：僅輸出數位 RGB 格式，不含實體 `mm` 尺寸、滿版出血與四角裁切線。<br>**無 CMYK 印前封裝與體檢**：不支援地區印刷 ICC、純黑 `100% K` 正規化，也無 PDF/X-1a 匯出與送印前自動檢查 | **100% 文字轉為外框路徑**：無論直接描繪或字體補建的文字皆全數轉為向量路徑（驗收 0 個殘留 `<text>`），送印絕不缺字跑版。<br>**內建實體與出血規格**：自動寫入 300 DPI 實體 `mm` 尺寸、滿版出血（預設 `3 mm`）與獨立圖層四角裁切線。<br>**完整 CMYK 印前封裝與體檢**：直接匯出地區標準（`JapanColor`／`FOGRA39`／`GRACoL`）CMYK PDF/X-1a，黑字與 QR 正規化為純黑 `100% K`，並通過 `pikepdf` 自動印前體檢 |
 
 ---
@@ -158,18 +158,18 @@ flowchart TD
         IN["高解析海報 / AI 生成圖檔<br/>(PNG / JPG)"]:::inputStyle
     end
 
-    subgraph S1["階段 1：解析度把關、QR 解碼與 2D 切片 (inspect_image.py)"]
-        INS["尺寸檢查、OpenCV QR 解碼與自適應 2D 切片<br/>(沿留白縫隙切出 1536 px 高解析圖塊，支援直/橫/大方圖)"]:::stage1Style
+    subgraph S1["階段 1：解析度把關、多策略 QR 解碼與 2D 切片 (inspect_image.py)"]
+        INS["尺寸檢查、zxing-cpp/OpenCV 多尺度 QR 解碼與 JSON 清單 + 自適應 2D 切片<br/>(沿留白縫隙切出 1536 px 高解析圖塊，支援直/橫/大方圖)"]:::stage1Style
     end
 
-    subgraph S2["階段 2：Trace-First 前景與 QR 向量擷取 (trace_region.py)"]
-        LOGO["Logo、圖示、標題與清晰文字 (stroke >= 2.8px)<br/>(漸層去背 + 自動 2x/4x 超取樣 + VTracer + 保真度把關)"]:::stage2Style
-        QR["QR Code 黑白方塊<br/>(90 度銳利直角多邊形)"]:::stage2Style
+    subgraph S2["階段 2：Trace-First 前景與品牌 QR 向量擷取 (trace_region.py)"]
+        LOGO["Logo、圖示、標題與清晰文字 (stroke >= 2.8px)<br/>(漸層去背 + 2x/4x 超取樣 + VTracer --out 寫檔 + 保真度把關)"]:::stage2Style
+        QR["一般與品牌 Logo QR Code<br/>(--sharp 90 度銳利多邊形 + 保留中心 Logo -> .svgfrag)"]:::stage2Style
     end
 
-    subgraph S3["階段 3：分層重建與一站式定稿驗證 (finalize_svg.py)"]
-        LAY["圖層化向量重建<br/>(300 DPI 實體 mm 尺寸 + 漸層 + 卡片)"]:::stage3Style
-        FIN["一次完成：碰撞檢查 + 轉外框 + 3mm 出血 + 雙層視覺差異與 QR 把關<br/>(FontTools 零文字 + resvg-py 渲染與差異熱圖驗證)"]:::stage3Style
+    subgraph S3["階段 3：輕量骨架 SVG 與一站式組裝定稿驗證 (assemble_svg.py / finalize_svg.py)"]
+        LAY["輕量可編輯骨架 SVG<br/>(300 DPI 實體 mm 尺寸 + 漸層 + data-include 片段參照)"]:::stage3Style
+        FIN["一次完成：自動組裝 + 碰撞檢查 + 轉外框 + 3mm 出血 + 視覺差異與 QR 一致性把關<br/>(FontTools 零文字 + resvg-py 差異熱圖 + 原圖/成品 QR 比對)"]:::stage3Style
         LAY --> FIN
     end
 
@@ -208,13 +208,14 @@ raster-to-print/
 │   └── raster-to-print/
 │       ├── SKILL.md             # Agent Skill 規範檔
 │       └── scripts/
-│           ├── inspect_image.py         # 原圖解析度檢查、QR 解碼與自適應 2D 切片
-│           ├── trace_region.py          # Trace-First 漸層去背、筆畫寬度檢測、VTracer 與 QR 擷取
-│           ├── outline_svg_text.py      # 極小字備援轉外框引擎 (--font-dir、4 段字重、textLength)
-│           ├── finalize_svg.py          # 一站式碰撞檢查、轉外框、出血、雙層視覺比對與 QR 把關
+│           ├── inspect_image.py         # 解析度檢查、zxing-cpp/OpenCV 多策略 QR 解碼、一致性比對與 2D 切片
+│           ├── trace_region.py          # Trace-First 漸層去背、VTracer --out/--id/--sharp 與保真度驗證
+│           ├── assemble_svg.py          # 本機零 token SVG 片段組裝工具 (data-include / INCLUDE)
+│           ├── outline_svg_text.py      # 極小字備援轉外框引擎 (--font-dir、4 段字重、textLength、-o)
+│           ├── finalize_svg.py          # 一站式自動組裝、碰撞檢查、轉外框、出血、視覺比對與 QR 一致性把關
 │           └── export_cmyk_pdf.py       # CMYK PDF/X-1a（SVG 與點陣直印）、CMYK TIFF 與 Preflight 檢查
 ├── tests/
-│   └── test_raster_to_print.py  # 切片、Logo 保真度、多語系 CJK 字體與 CMYK PDF 離線單元測試
+│   └── test_raster_to_print.py  # 切片、Logo 保真度、片段組裝、QR 一致性、CJK 字體與 CMYK PDF 單元測試
 ├── LICENSE
 └── README*.md
 ```

@@ -36,7 +36,7 @@ AI image generators—and exported graphics where the original `.ai` / `.psd` so
 | :--- | :--- |
 | **Missing fonts break layouts, or auto-trace turns copy into blobs** | Uses a Trace-First strategy (headlines & crisp text `>= 2.8 px` are traced directly to keep exact glyphs); micro-text falls back to multi-script CJK / `--font-dir` brand fonts and is **100% outlined** (zero remaining `<text>`) |
 | **Brand logos distort or leave white hairline seams between colors** | Automatic flat/gradient background removal + `2×`/`4×` supersampling + `vtracer` stacked splines, verified automatically with `resvg-py` fidelity metrics |
-| **QR code corners round off and fail to scan in print** | Rebuilt independently as **sharp 90° polygons** and verified scannable via OpenCV before export |
+| **QR code corners round off, brand logos get lost, or codes fail to scan** | Traces plain and branded/logo QR codes as **sharp 90° polygons** (`--sharp`, preserving center logos and colors) and verifies exact source-vs-preview payload parity via `zxing-cpp` (OpenCV fallback) |
 | **White trim edges from missing bleed, wrong physical dimensions** | Writes 300 DPI physical `mm` dimensions, extends full bleed on all 4 sides (default `3 mm`), and adds corner crop marks on a dedicated layer |
 | **RGB rejections or fuzzy 4-color rich black on small black text** | Exports `DeviceCMYK` **PDF/X-1a** (Asia `JapanColor`, EU `FOGRA39`, NA `GRACoL`), normalizes black text & QR codes to single-channel **100% K pure black**, and runs `pikepdf` preflight |
 | **Unnoticed ghosted text or ruined photographic prints** | Checks traced-vs-text overlaps before outlining, runs a two-tier visual diff heatmap gate, routes full photos/paintings/3D renders to **Direct Raster Prepress** (no vector distortion), and never auto-traces local photos |
@@ -138,7 +138,7 @@ Converting an existing raster poster to SVG directly with Nano Banana 3 often ru
 | **Best Stage** | **0-to-1 creative generation**: Designing new concepts from scratch or creating lightweight vectors for web and slides | **Productionizing existing artwork**: Converting finished raster graphics (AI outputs or lost source files) into print-grade vectors and press files |
 | **Vector Purity (PNG to SVG)** | **Hybrid raster patches (pseudo-vector)**: When converting an existing PNG to SVG, complex icons, illustrations, or QR codes are heavily downscaled into base64 PNG `<image>` embeds masked via `<clipPath>` (often duplicated across elements, inflating file size), yielding a vector shell with downscaled raster cutouts | **100% pure vector paths**: Logos, icons, headlines, and sharp 90° QR codes in graphic layouts are converted entirely into real vector `<path>` elements with **0 embedded raster `<image>` tags** (only mixed layouts with real photographs intentionally preserve original-resolution photo layers), keeping files clean with no duplicated raster patches |
 | **Logo & Type Fidelity** | **Logos distort or turn into live text**: Single-turn path regeneration can warp complex or custom logos, and brand wordmarks may be replaced with generic `<text>`.<br>**Typeface drift**: Rendering depends on font files; even with custom font support, you often lack the original designer's font files (or AI-generated lettering has no matching font), causing visible style mismatches | **Pixel-accurate logo tracing**: Trace-First strategy traces brand logos and wordmarks straight from source pixels with re-render fidelity checks to preserve exact geometry.<br>**Faithful lettering without original fonts**: Crisp text (`>= 2.8 px`) is traced directly to preserve exact letterforms and kerning; only ultra-thin micro-text falls back to font reconstruction |
-| **Complex Posters & Large Formats** | **Bounded by single-turn output tokens**: Model output is capped per turn (currently 65k output tokens), so dense multi-element posters cannot be emitted entirely as pure vector and risk truncation, missing copy, or fallback to raster patches.<br>**Bounded large-format resolution**: Embedded downscaled raster patches pixelate when enlarged; pure raster output is also capped (currently 8K; at 3:4 `7,008 × 9,344 px`, that is roughly `59 × 79 cm` at 300 DPI, just shy of A1, and `119 × 158 cm` at 150 DPI, near 2A0, which still falls short for 3 to 6 m stage backdrops or outdoor signage) | **No single-turn token ceiling**: Local scripts write vector paths directly to disk and assemble and edit the SVG file incrementally (like authoring HTML, rather than emitting the whole file in one model turn), handling dense layouts completely.<br>**No theoretical print size limit**: Pure vector paths have no physical dimension ceiling, scaling losslessly to A0, multi-meter stage backdrops, or oversized outdoor prints |
+| **Complex Posters & Large Formats** | **Bounded by single-turn output tokens**: Model output is capped per turn (currently 65k output tokens), so dense multi-element posters cannot be emitted entirely as pure vector and risk truncation, missing copy, or fallback to raster patches.<br>**Bounded large-format resolution**: Embedded downscaled raster patches pixelate when enlarged; pure raster output is also capped (currently 8K; at 3:4 `7,008 × 9,344 px`, that is roughly `59 × 79 cm` at 300 DPI, just shy of A1, and `119 × 158 cm` at 150 DPI, near 2A0, which still falls short for 3 to 6 m stage backdrops or outdoor signage) | **No single-turn token ceiling**: `trace_region.py --out` writes heavy vector fragments directly to disk, while the agent authors a compact skeleton SVG (`data-include`) that `finalize_svg.py` / `assemble_svg.py` stitches locally with zero LLM token bloat.<br>**No theoretical print size limit**: Pure vector paths have no physical dimension ceiling, scaling losslessly to A0, multi-meter stage backdrops, or oversized outdoor prints |
 | **Commercial Prepress Specs** | **Un-outlined text cannot go straight to press**: Native SVG keeps live `<text>` and cloud font references (such as `@import` Google Fonts), causing missing-font reflow in offline Illustrator or print RIPs.<br>**No physical layout specs**: Digital RGB only, without physical `mm` dimensions, full bleed, or corner crop marks.<br>**No CMYK packaging or preflight**: No regional print ICC profiles, `100% K` black normalization, PDF/X-1a export, or automated preflight checks | **100% outlined text paths**: Every traced or reconstructed character is converted to vector paths (`0` remaining `<text>` elements), eliminating font reflow at the printer.<br>**Built-in physical & bleed specs**: Writes 300 DPI physical `mm` dimensions, full bleed (`3 mm` default), and corner crop marks on a dedicated layer.<br>**Full CMYK packaging & preflight**: Exports regional-standard (`JapanColor` / `FOGRA39` / `GRACoL`) CMYK PDF/X-1a with pure `100% K` text and QR normalization and automated `pikepdf` preflight |
 
 ---
@@ -158,18 +158,18 @@ flowchart TD
         IN["High-Res Poster / AI-Generated Graphic<br/>(PNG / JPG)"]:::inputStyle
     end
 
-    subgraph S1["Stage 1: Inspection, QR Decode & 2D Tiling (inspect_image.py)"]
-        INS["Resolution Check, OpenCV QR Decode & Adaptive 2D Tiles<br/>(Whitespace-Aligned 1536 px Tiles for Tall / Wide / Square)"]:::stage1Style
+    subgraph S1["Stage 1: Inspection, Multi-Strategy QR Decode & 2D Tiling (inspect_image.py)"]
+        INS["Resolution Check, zxing-cpp/OpenCV QR Decode + JSON Manifest & Adaptive 2D Tiles<br/>(Whitespace-Aligned 1536 px Tiles + Multi-Scale QR Detection)"]:::stage1Style
     end
 
-    subgraph S2["Stage 2: Trace-First Foreground & QR Extraction (trace_region.py)"]
-        LOGO["Logos, Icons, Headlines & Crisp Text (stroke >= 2.8px)<br/>(Gradient Removal + 2x/4x Supersampling + VTracer + Fidelity Gate)"]:::stage2Style
-        QR["QR Code Modules<br/>(90-Degree Sharp Polygons)"]:::stage2Style
+    subgraph S2["Stage 2: Trace-First Foreground & Branded QR Extraction (trace_region.py)"]
+        LOGO["Logos, Icons, Headlines & Crisp Text (stroke >= 2.8px)<br/>(Gradient Removal + 2x/4x Supersampling + VTracer --out + Fidelity Gate)"]:::stage2Style
+        QR["Plain & Branded/Logo QR Codes<br/>(--sharp 90-Degree Polygons + Preserved Center Logos -> .svgfrag)"]:::stage2Style
     end
 
-    subgraph S3["Stage 3: Layered SVG & Unified Finalization (finalize_svg.py)"]
-        LAY["Layered Vector Reconstruction<br/>(300 DPI mm Dimensions + Gradients + Cards)"]:::stage3Style
-        FIN["One-Pass Overlap Check, Outlining, Bleed & Visual Diff Gate<br/>(FontTools 0-Text + 3 mm Bleed + 2-Tier Diff & QR Check)"]:::stage3Style
+    subgraph S3["Stage 3: Compact Skeleton SVG & Unified Finalization (assemble_svg.py / finalize_svg.py)"]
+        LAY["Compact Editable Skeleton SVG<br/>(300 DPI mm Dimensions + Gradients + data-include Fragments)"]:::stage3Style
+        FIN["One-Pass Auto-Assemble, Overlap Check, Outlining, Bleed, Diff & QR Parity Gate<br/>(FontTools 0-Text + 3 mm Bleed + 2-Tier Diff + Exact QR Parity Check)"]:::stage3Style
         LAY --> FIN
     end
 
@@ -208,13 +208,14 @@ raster-to-print/
 │   └── raster-to-print/
 │       ├── SKILL.md             # Agent Skill specification
 │       └── scripts/
-│           ├── inspect_image.py         # Resolution check, QR decode & adaptive 2D tiling
-│           ├── trace_region.py          # Trace-first gradient removal, stroke-width gate, VTracer & QR paths
-│           ├── outline_svg_text.py      # Micro-text fallback engine (brand --font-dir, 4 weights, textLength)
-│           ├── finalize_svg.py          # One-pass overlap check, outline, bleed, 2-tier visual diff & QR gate
+│           ├── inspect_image.py         # Resolution check, zxing-cpp/OpenCV QR decode, parity gate & 2D tiling
+│           ├── trace_region.py          # Trace-first gradient removal, VTracer --out/--id/--sharp & fidelity gate
+│           ├── assemble_svg.py          # Zero-token local SVG fragment assembler (data-include / INCLUDE)
+│           ├── outline_svg_text.py      # Micro-text fallback engine (--font-dir, 4 weights, textLength, -o)
+│           ├── finalize_svg.py          # One-pass auto-assemble, overlap, outline, bleed, visual diff & QR parity
 │           └── export_cmyk_pdf.py       # CMYK PDF/X-1a (SVG & Direct Raster Prepress), CMYK TIFF & preflight
 ├── tests/
-│   └── test_raster_to_print.py  # Offline unit tests for tiling, logo fidelity, CJK fonts, and CMYK PDF
+│   └── test_raster_to_print.py  # Offline unit tests for tiling, logo fidelity, assembly, QR parity, CJK & PDF
 ├── LICENSE
 └── README*.md
 ```

@@ -776,11 +776,16 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Convert SVG <text> elements to vector <path> outlines.")
     parser.add_argument("input_svg", help="Input SVG file path")
     parser.add_argument("output_svg", nargs="?", default=None, help="Output SVG file path (defaults to overwrite input)")
+    parser.add_argument("-o", "--output", dest="output_flag", default=None, help="Output SVG file path (alias for output_svg)")
     parser.add_argument("--cjk-font", default=None, help="Path to CJK TTF/OTF/TTC font file")
     parser.add_argument("--latin-font", default=None, help="Path to Latin TTF/OTF/TTC font file")
     parser.add_argument("--font-dir", default=None, help="Optional directory containing brand TTF/OTF/TTC fonts")
     parser.add_argument("--font-style", choices=["sans", "serif"], default="sans", help="Preferred fallback style")
     args = parser.parse_args()
+
+    if args.output_svg and args.output_flag:
+        parser.error("Provide either positional output_svg or -o/--output, not both.")
+    target_svg = args.output_flag or args.output_svg or args.input_svg
 
     with open(args.input_svg, encoding="utf-8") as f:
         raw_svg = f.read()
@@ -788,7 +793,7 @@ def main() -> None:
     cjk_reg, cjk_bold, latin_reg, latin_bold = resolve_fonts_for_svg(
         raw_svg, args.cjk_font, args.latin_font, font_dir=args.font_dir, font_style=args.font_style
     )
-    outline_svg(args.input_svg, args.output_svg or args.input_svg, cjk_reg, cjk_bold, latin_reg, latin_bold)
+    outline_svg(args.input_svg, target_svg, cjk_reg, cjk_bold, latin_reg, latin_bold)
 
 
 if __name__ == "__main__":
