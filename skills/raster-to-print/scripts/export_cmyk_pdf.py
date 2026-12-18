@@ -16,12 +16,18 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 
 import pikepdf
 
+SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+if SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, SCRIPT_DIR)
+
 PT_PER_MM = 72.0 / 25.4
 MM_PER_INCH = 25.4
+MAX_PDF13_MM = 5080.0  # PDF 1.3 page ceiling: 200 in = 14400 pt
 RASTER_EXTENSIONS = (".png", ".jpg", ".jpeg", ".webp", ".tif", ".tiff")
 
 CHROME_CANDIDATES = [
@@ -37,6 +43,14 @@ ICC_SEARCH_DIRS = [
     os.path.expanduser("~/.local/share/icc"),
     "/System/Library/ColorSync/Profiles",
     "/Library/ColorSync/Profiles",
+]
+
+GHOSTSCRIPT_ICC_GLOBS = [
+    "/opt/homebrew/Cellar/ghostscript/*/share/ghostscript/iccprofiles/default_cmyk.icc",
+    "/opt/homebrew/share/ghostscript/*/iccprofiles/default_cmyk.icc",
+    "/usr/local/Cellar/ghostscript/*/share/ghostscript/iccprofiles/default_cmyk.icc",
+    "/usr/local/share/ghostscript/*/iccprofiles/default_cmyk.icc",
+    "/usr/share/ghostscript/*/iccprofiles/default_cmyk.icc",
 ]
 
 ICC_PROFILES_BY_REGION = {
@@ -101,8 +115,13 @@ def find_chrome() -> str | None:
     return None
 
 
-def find_icc_profile(explicit: str | None, region: str, search_dirs: list[str] | None = None) -> str | None:
-    """Locate the preferred CMYK ICC profile for the target region."""
+def find_icc_profile(
+    explicit: str | None,
+    region: str,
+    search_dirs: list[str] | None = None,
+    gs_icc_globs: list[str] | None = None,
+) -> str | None:
+    """Locate the preferred CMYK ICC profile, falling back to Ghostscript built-in default_cmyk.icc."""
     if explicit:
         return explicit if os.path.exists(explicit) else None
     files: list[str] = []
@@ -122,7 +141,330 @@ def find_icc_profile(explicit: str | None, region: str, search_dirs: list[str] |
             for f in files:
                 if pat.lower() in os.path.basename(f).lower():
                     return f
+    # Final fallback: Ghostscript built-in default_cmyk.icc (avoids macOS/Linux fresh-install failures)
+    globs_to_check = gs_icc_globs if gs_icc_globs is not None else GHOSTSCRIPT_ICC_GLOBS
+    for pattern in globs_to_check:
+        matches = sorted(glob.glob(pattern))
+        if matches:
+            print(
+                f"[ICC Fallback] Using Ghostscript built-in profile: {matches[-1]} "
+                "(pass --icc-profile if your print shop mandates a specific regional ICC)."
+            )
+            return matches[-1]
     return None
+
+
+def select_viewing_distance_dpi(long_edge_mm: float) -> float:
+    """Return industry viewing-distance target DPI from final trim long edge in mm."""
+    if long_edge_mm <= 350.0:
+        return 300.0
+    if long_edge_mm <= 700.0:
+        return 250.0
+    if long_edge_mm <= 1500.0:
+        return 150.0
+    if long_edge_mm <= 3000.0:
+        return 100.0
+    return 72.0
+
+
+def parse_scale_factor(scale_spec: str, total_w_mm: float, total_h_mm: float) -> float:
+    """Parse --scale ('auto', '1:10', or float) and auto-scale when exceeding PDF 1.3 5080 mm limit."""
+    spec = scale_spec.strip().lower()
+    if spec != "auto":
+        if ":" in spec:
+            num_s, den_s = spec.split(":", 1)
+            val = float(num_s) / float(den_s)
+        else:
+            val = float(spec)
+        if val <= 0.0 or val > 1.0:
+            raise SystemExit(f"Invalid --scale value '{scale_spec}': expected ratio in (0, 1] (e.g. 1:10).")
+        return val
+
+    max_edge = max(total_w_mm, total_h_mm)
+    if max_edge <= MAX_PDF13_MM:
+        return 1.0
+    for candidate in (0.5, 0.2, 0.1, 0.05, 0.02, 0.01):
+        if max_edge * candidate <= MAX_PDF13_MM:
+            return candidate
+    return MAX_PDF13_MM / max_edge
+
+
+def resolve_scaled_output_path(output_path: str, scale_factor: float) -> str:
+    """Append _scale1toN suffix to output PDF filename when scaled down below 1:1."""
+    if scale_factor >= 0.9999:
+        return output_path
+    base = os.path.basename(output_path)
+    if "_scale" in base.lower():
+        return output_path
+    inv = round(1.0 / scale_factor)
+    tag = f"_scale1to{inv}" if abs(scale_factor * inv - 1.0) < 1e-3 else f"_scale{scale_factor:.3f}"
+    root, ext = os.path.splitext(output_path)
+    return f"{root}{tag}{ext}"
+
+
+def detect_border_bg(rgb_img) -> tuple[str, tuple[int, int, int]]:
+    """Classify image border as solid-white, solid-color, or full-bleed and return median RGB."""
+    import numpy as np
+
+    arr = np.array(rgb_img.convert("RGB"), dtype=np.float32)
+    border = np.concatenate([arr[0, :], arr[-1, :], arr[:, 0], arr[:, -1]], axis=0)
+    med = np.median(border, axis=0)
+    std_max = float(np.std(border, axis=0).max())
+    rgb_tuple = (int(round(med[0])), int(round(med[1])), int(round(med[2])))
+    if std_max < 8.0:
+        if min(rgb_tuple) >= 245:
+            return "solid-white", (255, 255, 255)
+        return "solid-color", rgb_tuple
+    return "full-bleed", rgb_tuple
+
+
+def fit_raster_to_aspect(
+    rgb_img,
+    target_w_mm: float,
+    target_h_mm: float,
+    fit_mode: str,
+    fill_rgb: tuple[int, int, int] = (255, 255, 255),
+):
+    """Adapt raster canvas to target aspect ratio via contain (pad) or cover (center-crop) without stretching."""
+    from PIL import Image
+
+    src_w, src_h = rgb_img.size
+    src_ar = src_w / max(1.0, float(src_h))
+    tgt_ar = target_w_mm / max(1e-6, target_h_mm)
+    if abs(src_ar - tgt_ar) / max(src_ar, tgt_ar) <= 0.02:
+        return rgb_img.convert("RGB")
+
+    if fit_mode == "cover":
+        if src_ar > tgt_ar:
+            new_w = max(1, int(round(src_h * tgt_ar)))
+            left = (src_w - new_w) // 2
+            return rgb_img.convert("RGB").crop((left, 0, left + new_w, src_h))
+        new_h = max(1, int(round(src_w / tgt_ar)))
+        top = (src_h - new_h) // 2
+        return rgb_img.convert("RGB").crop((0, top, src_w, top + new_h))
+
+    # Default 'contain': preserve entire image proportionally centered on background fill
+    if src_ar > tgt_ar:
+        canvas_w = src_w
+        canvas_h = max(src_h, int(round(src_w / tgt_ar)))
+    else:
+        canvas_h = src_h
+        canvas_w = max(src_w, int(round(src_h * tgt_ar)))
+    canvas = Image.new("RGB", (canvas_w, canvas_h), fill_rgb)
+    canvas.paste(rgb_img.convert("RGB"), ((canvas_w - src_w) // 2, (canvas_h - src_h) // 2))
+    return canvas
+
+
+def apply_solid_bleed(rgb_img, bleed_px: int, fill_rgb: tuple[int, int, int]):
+    """Pad image edges outward by bleed_px with a solid background color."""
+    from PIL import Image
+
+    if bleed_px <= 0:
+        return rgb_img.convert("RGB")
+    w, h = rgb_img.size
+    canvas = Image.new("RGB", (w + 2 * bleed_px, h + 2 * bleed_px), fill_rgb)
+    canvas.paste(rgb_img.convert("RGB"), (bleed_px, bleed_px))
+    return canvas
+
+
+def _smooth_closed_curve(pts_mm, sigma: float = 2.0):
+    """Apply periodic 1D Gaussian smoothing to a closed 2D point loop."""
+    import numpy as np
+
+    n = len(pts_mm)
+    if n < 6:
+        return pts_mm
+    radius = max(2, int(round(3.0 * sigma)))
+    offsets = np.arange(-radius, radius + 1, dtype=np.float32)
+    kernel = np.exp(-0.5 * (offsets / sigma) ** 2)
+    kernel /= kernel.sum()
+    padded = np.concatenate([pts_mm[-radius:], pts_mm, pts_mm[:radius]], axis=0)
+    out = np.zeros_like(pts_mm)
+    for axis in range(2):
+        out[:, axis] = np.convolve(padded[:, axis], kernel, mode="valid")
+    return out
+
+
+def _resample_closed_polygon(pts_mm, num_samples: int):
+    """Uniformly resample a closed 2D polygon along its arc length."""
+    import numpy as np
+
+    closed = np.vstack([pts_mm, pts_mm[0:1]])
+    diffs = np.diff(closed, axis=0)
+    seg_lens = np.hypot(diffs[:, 0], diffs[:, 1])
+    total = float(seg_lens.sum())
+    if total <= 1e-6:
+        return pts_mm
+    cum = np.concatenate([[0.0], np.cumsum(seg_lens)])
+    targets = np.linspace(0.0, total, num_samples, endpoint=False)
+    out = np.zeros((num_samples, 2), dtype=np.float32)
+    out[:, 0] = np.interp(targets, cum, closed[:, 0])
+    out[:, 1] = np.interp(targets, cum, closed[:, 1])
+    return out
+
+
+def _closed_catmull_rom_beziers(pts_mm) -> list[tuple[tuple[float, float], tuple[float, float], tuple[float, float]]]:
+    """Convert a closed smooth point loop into cubic Bezier segments (c1, c2, p_end)."""
+    n = len(pts_mm)
+    segs: list[tuple[tuple[float, float], tuple[float, float], tuple[float, float]]] = []
+    for i in range(n):
+        p_prev = pts_mm[(i - 1) % n]
+        p0 = pts_mm[i]
+        p1 = pts_mm[(i + 1) % n]
+        p_next = pts_mm[(i + 2) % n]
+        c1 = (float(p0[0] + (p1[0] - p_prev[0]) / 6.0), float(p0[1] + (p1[1] - p_prev[1]) / 6.0))
+        c2 = (float(p1[0] - (p_next[0] - p0[0]) / 6.0), float(p1[1] - (p_next[1] - p0[1]) / 6.0))
+        segs.append((c1, c2, (float(p1[0]), float(p1[1]))))
+    return segs
+
+
+def generate_diecut_beziers(
+    trim_rgba_img,
+    trim_w_mm: float,
+    trim_h_mm: float,
+    die_cut_mm: float,
+    eff_dpi: float,
+) -> list[tuple[tuple[float, float], list[tuple[tuple[float, float], tuple[float, float], tuple[float, float]]]]]:
+    """Build smooth closed cubic Bezier die-cut contour loops in trim-mm coordinates (origin top-left).
+
+    Args:
+        trim_rgba_img: Pre-bleed trim PIL image.
+        trim_w_mm: Trim canvas width in mm.
+        trim_h_mm: Trim canvas height in mm.
+        die_cut_mm: Outward die-cut offset distance in mm.
+        eff_dpi: Effective raster DPI of trim_rgba_img.
+
+    Returns:
+        List of (start_pt_mm, bezier_segments) loops suitable for both SVG and PDF vector paths.
+    """
+    import numpy as np
+    import trace_region
+
+    fg_mask, _bg, _thr, _is_trans, _is_grad = trace_region.extract_bg_and_mask(
+        trim_rgba_img.convert("RGBA"), bg_mode="floodfill", bg_threshold=8.0
+    )
+    if not fg_mask.any():
+        return []
+
+    h, w = fg_mask.shape
+    offset_px = max(2, int(round(die_cut_mm / MM_PER_INCH * eff_dpi)))
+    pad = offset_px + 8
+    padded_fg = np.pad(fg_mask, pad, mode="constant", constant_values=False)
+
+    try:
+        from scipy import ndimage
+
+        dist_out = ndimage.distance_transform_edt(~padded_fg)
+    except ImportError:
+        import cv2
+
+        dist_out = cv2.distanceTransform((~padded_fg).astype(np.uint8), cv2.DIST_L2, 5)
+
+    expanded = (dist_out <= float(offset_px)).astype(np.uint8)
+    raw_contours: list[np.ndarray] = []
+    try:
+        import cv2
+
+        cnts, _ = cv2.findContours(expanded, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+        for cnt in cnts:
+            if len(cnt) >= 12:
+                raw_contours.append(cnt.reshape(-1, 2).astype(np.float32))
+    except ImportError:
+        from skimage import measure
+
+        for cnt in measure.find_contours(expanded.astype(np.float32), 0.5):
+            if len(cnt) >= 12:
+                raw_contours.append(cnt[:, ::-1].astype(np.float32))
+
+    if not raw_contours:
+        return []
+
+    # Sort contours by polygon area and keep the primary contour plus significant islands (>= 2%)
+    def _poly_area(pts: np.ndarray) -> float:
+        x_c, y_c = pts[:, 0], pts[:, 1]
+        return 0.5 * abs(float(np.dot(x_c, np.roll(y_c, -1)) - np.dot(y_c, np.roll(x_c, -1))))
+
+    scored = sorted(((c, _poly_area(c)) for c in raw_contours), key=lambda item: item[1], reverse=True)
+    max_area = scored[0][1]
+    loops: list[
+        tuple[tuple[float, float], list[tuple[tuple[float, float], tuple[float, float], tuple[float, float]]]]
+    ] = []
+
+    for cnt, area in scored:
+        if area < max_area * 0.02:
+            continue
+        pts_mm = np.empty_like(cnt)
+        pts_mm[:, 0] = (cnt[:, 0] - pad) / max(1.0, float(w)) * trim_w_mm
+        pts_mm[:, 1] = (cnt[:, 1] - pad) / max(1.0, float(h)) * trim_h_mm
+        perim_mm = float(np.hypot(*np.diff(np.vstack([pts_mm, pts_mm[0:1]]), axis=0).T).sum())
+        n_samples = max(48, min(180, int(round(perim_mm * 1.2))))
+        uniform = _resample_closed_polygon(pts_mm, n_samples)
+        smooth = _smooth_closed_curve(uniform, sigma=2.0)
+        beziers = _closed_catmull_rom_beziers(smooth)
+        start_pt = (float(smooth[0, 0]), float(smooth[0, 1]))
+        loops.append((start_pt, beziers))
+    return loops
+
+
+def emit_linked_bleed_svg(
+    svg_path: str,
+    linked_png_path: str,
+    trim_w_mm: float,
+    trim_h_mm: float,
+    bleed_mm: float,
+    crop_marks: bool,
+    diecut_loops=None,
+) -> None:
+    """Write a lightweight Illustrator-ready SVG referencing the high-res PNG externally plus vector die-cut/marks."""
+    margin_mm = (bleed_mm + 7.5) if crop_marks else bleed_mm
+    total_w_mm = trim_w_mm + 2.0 * margin_mm
+    total_h_mm = trim_h_mm + 2.0 * margin_mm
+    rel_href = os.path.relpath(os.path.abspath(linked_png_path), os.path.dirname(os.path.abspath(svg_path)))
+
+    lines = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{total_w_mm:.2f}mm" height="{total_h_mm:.2f}mm" '
+        f'viewBox="{-margin_mm:.2f} {-margin_mm:.2f} {total_w_mm:.2f} {total_h_mm:.2f}">',
+        '  <g id="layer-artwork">',
+        f'    <image href="{rel_href}" x="{-bleed_mm:.2f}" y="{-bleed_mm:.2f}" '
+        f'width="{trim_w_mm + 2 * bleed_mm:.2f}" height="{trim_h_mm + 2 * bleed_mm:.2f}" '
+        'preserveAspectRatio="none"/>',
+        "  </g>",
+    ]
+
+    if diecut_loops:
+        path_cmds: list[str] = []
+        for start_pt, segs in diecut_loops:
+            d = [f"M{start_pt[0]:.3f},{start_pt[1]:.3f}"]
+            for c1, c2, p_end in segs:
+                d.append(f"C{c1[0]:.3f},{c1[1]:.3f} {c2[0]:.3f},{c2[1]:.3f} {p_end[0]:.3f},{p_end[1]:.3f}")
+            d.append("Z")
+            path_cmds.append(" ".join(d))
+        lines.append('  <g id="layer-diecut" fill="none" stroke="#EC008C" stroke-width="0.088">')
+        lines.append(f'    <path d="{" ".join(path_cmds)}"/>')
+        lines.append("  </g>")
+
+    if crop_marks:
+        off = bleed_mm + 1.5
+        ln = 5.0
+        mark_segs = [
+            (0.0, -off, 0.0, -off - ln),
+            (-off, 0.0, -off - ln, 0.0),
+            (trim_w_mm, -off, trim_w_mm, -off - ln),
+            (trim_w_mm + off, 0.0, trim_w_mm + off + ln, 0.0),
+            (0.0, trim_h_mm + off, 0.0, trim_h_mm + off + ln),
+            (-off, trim_h_mm, -off - ln, trim_h_mm),
+            (trim_w_mm, trim_h_mm + off, trim_w_mm, trim_h_mm + off + ln),
+            (trim_w_mm + off, trim_h_mm, trim_w_mm + off + ln, trim_h_mm),
+        ]
+        lines.append('  <g id="layer-crop-marks" stroke="#000000" stroke-width="0.09" stroke-linecap="square">')
+        for x1, y1, x2, y2 in mark_segs:
+            lines.append(f'    <line x1="{x1:.2f}" y1="{y1:.2f}" x2="{x2:.2f}" y2="{y2:.2f}"/>')
+        lines.append("  </g>")
+
+    lines.append("</svg>\n")
+    with open(svg_path, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines))
+    print(f"[Linked SVG] Wrote {svg_path} (links {rel_href})")
 
 
 def parse_svg_mm(svg_path: str) -> tuple[float, float]:
@@ -140,6 +482,7 @@ def compute_raster_print_metrics(
     px_h: int,
     dpi: float = 300.0,
     target_width_mm: float | None = None,
+    target_height_mm: float | None = None,
 ) -> dict[str, float | str]:
     """Compute effective DPI, trim dimensions (mm), and 300/150 DPI max sizes for raster prepress."""
     max_w_300 = px_w / 300.0 * MM_PER_INCH
@@ -147,18 +490,28 @@ def compute_raster_print_metrics(
     max_w_150 = px_w / 150.0 * MM_PER_INCH
     max_h_150 = px_h / 150.0 * MM_PER_INCH
 
-    if target_width_mm and target_width_mm > 0:
+    if target_width_mm and target_width_mm > 0 and target_height_mm and target_height_mm > 0:
+        trim_w_mm = target_width_mm
+        trim_h_mm = target_height_mm
+        eff_dpi = min(px_w / (trim_w_mm / MM_PER_INCH), px_h / (trim_h_mm / MM_PER_INCH))
+    elif target_width_mm and target_width_mm > 0:
         eff_dpi = px_w / (target_width_mm / MM_PER_INCH)
         trim_w_mm = target_width_mm
         trim_h_mm = target_width_mm * (px_h / max(1, px_w))
+    elif target_height_mm and target_height_mm > 0:
+        eff_dpi = px_h / (target_height_mm / MM_PER_INCH)
+        trim_h_mm = target_height_mm
+        trim_w_mm = target_height_mm * (px_w / max(1, px_h))
     else:
         eff_dpi = dpi
         trim_w_mm = px_w / eff_dpi * MM_PER_INCH
         trim_h_mm = px_h / eff_dpi * MM_PER_INCH
 
-    tier = "optimal" if eff_dpi >= 300.0 else ("large-format" if eff_dpi >= 150.0 else "low-dpi")
+    recommended_dpi = select_viewing_distance_dpi(max(trim_w_mm, trim_h_mm))
+    tier = "optimal" if eff_dpi >= recommended_dpi else ("large-format" if eff_dpi >= 150.0 else "low-dpi")
     return {
         "effective_dpi": eff_dpi,
+        "recommended_dpi": recommended_dpi,
         "trim_w_mm": trim_w_mm,
         "trim_h_mm": trim_h_mm,
         "max_w_300_mm": max_w_300,
@@ -188,8 +541,10 @@ def prepare_raster_for_print(
     dpi: float = 300.0,
     target_width_mm: float | None = None,
     bleed_mode: str = "mirror",
+    target_height_mm: float | None = None,
+    fit_mode: str = "contain",
 ):
-    """Load raster image (compositing alpha over white), check effective DPI, and apply bleed."""
+    """Load raster image, adapt aspect ratio without stretching, check effective DPI, and apply bleed."""
     from PIL import Image
 
     Image.MAX_IMAGE_PIXELS = None
@@ -197,20 +552,32 @@ def prepare_raster_for_print(
     bg_white = Image.new("RGBA", src_rgba.size, (255, 255, 255, 255))
     src_rgb = Image.alpha_composite(bg_white, src_rgba).convert("RGB")
 
-    metrics = compute_raster_print_metrics(src_rgb.width, src_rgb.height, dpi=dpi, target_width_mm=target_width_mm)
+    bg_type, bg_rgb = detect_border_bg(src_rgb)
+    if target_width_mm and target_width_mm > 0 and target_height_mm and target_height_mm > 0:
+        fill_rgb = bg_rgb if bg_type != "full-bleed" else (255, 255, 255)
+        src_rgb = fit_raster_to_aspect(src_rgb, target_width_mm, target_height_mm, fit_mode=fit_mode, fill_rgb=fill_rgb)
+
+    metrics = compute_raster_print_metrics(
+        src_rgb.width,
+        src_rgb.height,
+        dpi=dpi,
+        target_width_mm=target_width_mm,
+        target_height_mm=target_height_mm,
+    )
     eff_dpi = float(metrics["effective_dpi"])
+    rec_dpi = float(metrics["recommended_dpi"])
     trim_w_mm = float(metrics["trim_w_mm"])
     trim_h_mm = float(metrics["trim_h_mm"])
 
     print(
-        f"[Raster Prepress] Source: {src_rgb.width}x{src_rgb.height} px | "
-        f"Effective DPI: {eff_dpi:.1f} ({metrics['quality_tier']}) | "
-        f"Max 300 DPI: {metrics['max_w_300_mm']:.1f}x{metrics['max_h_300_mm']:.1f}mm | "
-        f"Max 150 DPI: {metrics['max_w_150_mm']:.1f}x{metrics['max_h_150_mm']:.1f}mm"
+        f"[Raster Prepress] Source: {src_rgb.width}x{src_rgb.height} px | bg={bg_type} | "
+        f"Effective DPI: {eff_dpi:.1f} (viewing-distance target: {rec_dpi:.0f} DPI, {metrics['quality_tier']}) | "
+        f"Trim: {trim_w_mm:.1f}x{trim_h_mm:.1f}mm | "
+        f"Max 300 DPI: {metrics['max_w_300_mm']:.1f}x{metrics['max_h_300_mm']:.1f}mm"
     )
-    if metrics["quality_tier"] == "low-dpi":
+    if eff_dpi < min(150.0, rec_dpi):
         print(
-            f"[DPI WARNING] Effective resolution is {eff_dpi:.1f} DPI (< 150 DPI). "
+            f"[DPI WARNING] Effective resolution is {eff_dpi:.1f} DPI (< {min(150.0, rec_dpi):.0f} DPI). "
             "Reduce physical print dimensions or provide a higher-resolution source image."
         )
 
@@ -221,8 +588,11 @@ def prepare_raster_for_print(
         trim_h_mm = max(1.0, trim_h_mm - 2.0 * bleed_mm)
     else:
         bleed_px = max(0, int(round(bleed_mm / MM_PER_INCH * eff_dpi)))
-        bled_img = apply_mirror_bleed(src_rgb, bleed_px)
+        use_solid = bleed_mode == "solid" or (bleed_mode == "auto" and bg_type != "full-bleed")
+        bled_img = apply_solid_bleed(src_rgb, bleed_px, bg_rgb) if use_solid else apply_mirror_bleed(src_rgb, bleed_px)
 
+    metrics["bg_type"] = bg_type
+    metrics["trim_img"] = src_rgb
     return bled_img, trim_w_mm, trim_h_mm, eff_dpi, metrics
 
 
@@ -233,18 +603,24 @@ def raster_to_rgb_pdf(
     trim_h_mm: float,
     bleed_mm: float,
     crop_marks: bool,
+    diecut_loops=None,
+    scale_factor: float = 1.0,
 ) -> tuple[float, float]:
-    """Build a lossless RGB PDF 1.3 with exact mm page dimensions and vector corner crop marks."""
+    """Build a lossless RGB PDF 1.3 with exact mm page dimensions, vector crop marks, and optional die-cut paths."""
     margin_mm = (bleed_mm + 7.5) if crop_marks else bleed_mm
-    total_w_mm = trim_w_mm + 2.0 * margin_mm
-    total_h_mm = trim_h_mm + 2.0 * margin_mm
+    total_w_mm = (trim_w_mm + 2.0 * margin_mm) * scale_factor
+    total_h_mm = (trim_h_mm + 2.0 * margin_mm) * scale_factor
+    s_margin = margin_mm * scale_factor
+    s_bleed = bleed_mm * scale_factor
+    s_trim_w = trim_w_mm * scale_factor
+    s_trim_h = trim_h_mm * scale_factor
 
     page_w_pt = total_w_mm * PT_PER_MM
     page_h_pt = total_h_mm * PT_PER_MM
-    img_x_pt = (margin_mm - bleed_mm) * PT_PER_MM
-    img_y_pt = (margin_mm - bleed_mm) * PT_PER_MM
-    img_w_pt = (trim_w_mm + 2.0 * bleed_mm) * PT_PER_MM
-    img_h_pt = (trim_h_mm + 2.0 * bleed_mm) * PT_PER_MM
+    img_x_pt = (s_margin - s_bleed) * PT_PER_MM
+    img_y_pt = (s_margin - s_bleed) * PT_PER_MM
+    img_w_pt = (s_trim_w + 2.0 * s_bleed) * PT_PER_MM
+    img_h_pt = (s_trim_h + 2.0 * s_bleed) * PT_PER_MM
 
     rgb_clean = bled_rgb_img.convert("RGB")
     pdf = pikepdf.Pdf.new()
@@ -261,13 +637,31 @@ def raster_to_rgb_pdf(
     page["/Resources"] = pikepdf.Dictionary({"/XObject": pikepdf.Dictionary({"/Im0": im_stream})})
 
     cmds = [f"q {img_w_pt:.4f} 0 0 {img_h_pt:.4f} {img_x_pt:.4f} {img_y_pt:.4f} cm /Im0 Do Q"]
+    if diecut_loops:
+        # Pure CMYK 100% Magenta (0 1 0 0 K, 0.25 pt) vector die-cut path for cutting plotters
+        cmds.append("q 0 1 0 0 K 0.25 w 1 j 1 J")
+        for start_pt, segs in diecut_loops:
+            sx = (s_margin + start_pt[0] * scale_factor) * PT_PER_MM
+            sy = (total_h_mm - s_margin - start_pt[1] * scale_factor) * PT_PER_MM
+            cmds.append(f"{sx:.2f} {sy:.2f} m")
+            for c1, c2, p_end in segs:
+                x1 = (s_margin + c1[0] * scale_factor) * PT_PER_MM
+                y1 = (total_h_mm - s_margin - c1[1] * scale_factor) * PT_PER_MM
+                x2 = (s_margin + c2[0] * scale_factor) * PT_PER_MM
+                y2 = (total_h_mm - s_margin - c2[1] * scale_factor) * PT_PER_MM
+                x3 = (s_margin + p_end[0] * scale_factor) * PT_PER_MM
+                y3 = (total_h_mm - s_margin - p_end[1] * scale_factor) * PT_PER_MM
+                cmds.append(f"{x1:.2f} {y1:.2f} {x2:.2f} {y2:.2f} {x3:.2f} {y3:.2f} c")
+            cmds.append("h S")
+        cmds.append("Q")
+
     if crop_marks:
-        tx0 = margin_mm * PT_PER_MM
-        ty0 = margin_mm * PT_PER_MM
-        tx1 = (total_w_mm - margin_mm) * PT_PER_MM
-        ty1 = (total_h_mm - margin_mm) * PT_PER_MM
-        off = (bleed_mm + 1.5) * PT_PER_MM
-        ln = 5.0 * PT_PER_MM
+        tx0 = s_margin * PT_PER_MM
+        ty0 = s_margin * PT_PER_MM
+        tx1 = (total_w_mm - s_margin) * PT_PER_MM
+        ty1 = (total_h_mm - s_margin) * PT_PER_MM
+        off = (s_bleed + 1.5 * scale_factor) * PT_PER_MM
+        ln = 5.0 * scale_factor * PT_PER_MM
         lines = [
             (tx0, ty0 - off, tx0, ty0 - off - ln),
             (tx0 - off, ty0, tx0 - off - ln, ty0),
@@ -379,7 +773,7 @@ def _normalize_cmyk_stream(stream_bytes: bytes) -> bytes:
 
 
 def build_gs_command(gs: str, icc: str, rgb_pdf: str, output_pdf: str) -> list[str]:
-    """Build Ghostscript PDF/X-1a command with SAFER read access for the ICC profile directory."""
+    """Build lossless Ghostscript PDF/X-1a command with SAFER read access for the ICC profile directory."""
     icc_dir = os.path.dirname(os.path.abspath(icc))
     return [
         gs,
@@ -391,6 +785,12 @@ def build_gs_command(gs: str, icc: str, rgb_pdf: str, output_pdf: str) -> list[s
         "-dPDFACompatibilityPolicy=1",
         "-dCompatibilityLevel=1.3",
         "-dOverrideICC=true",
+        "-dAutoFilterColorImages=false",
+        "-dColorImageFilter=/FlateEncode",
+        "-dDownsampleColorImages=false",
+        "-dAutoFilterGrayImages=false",
+        "-dGrayImageFilter=/FlateEncode",
+        "-dDownsampleGrayImages=false",
         "-sDEVICE=pdfwrite",
         "-sColorConversionStrategy=CMYK",
         "-dProcessColorModel=/DeviceCMYK",
@@ -407,18 +807,20 @@ def finalize_cmyk_pdf(
     bleed_mm: float,
     crop_marks: bool,
     icc_path: str | None = None,
+    scale_factor: float = 1.0,
 ) -> None:
-    """Write TrimBox/BleedBox, embed PDF/X-1a OutputIntents if missing, normalize black to 100% K, and keep PDF 1.3."""
-    margin_mm = (bleed_mm + 7.5) if crop_marks else bleed_mm
+    """Write TrimBox/BleedBox, PDF/X-1a OutputIntents and DocInfo, normalize black to 100% K, and keep PDF 1.3."""
+    s_bleed = bleed_mm * scale_factor
+    margin_mm = (bleed_mm + 7.5) * scale_factor if crop_marks else s_bleed
     trim_x0 = margin_mm * PT_PER_MM
     trim_y0 = margin_mm * PT_PER_MM
     trim_x1 = (w_mm - margin_mm) * PT_PER_MM
     trim_y1 = (h_mm - margin_mm) * PT_PER_MM
 
-    bleed_x0 = (margin_mm - bleed_mm) * PT_PER_MM
-    bleed_y0 = (margin_mm - bleed_mm) * PT_PER_MM
-    bleed_x1 = (w_mm - margin_mm + bleed_mm) * PT_PER_MM
-    bleed_y1 = (h_mm - margin_mm + bleed_mm) * PT_PER_MM
+    bleed_x0 = (margin_mm - s_bleed) * PT_PER_MM
+    bleed_y0 = (margin_mm - s_bleed) * PT_PER_MM
+    bleed_x1 = (w_mm - margin_mm + s_bleed) * PT_PER_MM
+    bleed_y1 = (h_mm - margin_mm + s_bleed) * PT_PER_MM
 
     with pikepdf.open(pdf_path, allow_overwriting_input=True) as pdf:
         for page in pdf.pages:
@@ -454,6 +856,13 @@ def finalize_cmyk_pdf(
                 }
             )
             pdf.Root["/OutputIntents"] = pikepdf.Array([pdf.make_indirect(intent)])
+
+        if "/GTS_PDFXVersion" not in pdf.docinfo:
+            pdf.docinfo["/GTS_PDFXVersion"] = "PDF/X-1:2001"
+        if "/GTS_PDFXConformance" not in pdf.docinfo:
+            pdf.docinfo["/GTS_PDFXConformance"] = "PDF/X-1a:2001"
+        if "/Trapped" not in pdf.docinfo:
+            pdf.docinfo["/Trapped"] = pikepdf.Name("/False")
 
         pdf.save(pdf_path, min_version="1.3", object_stream_mode=pikepdf.ObjectStreamMode.disable)
 
@@ -545,10 +954,35 @@ def main() -> None:
         "--target-width-mm", type=float, default=None, help="Optional target trim width in mm for raster input"
     )
     parser.add_argument(
+        "--target-height-mm", type=float, default=None, help="Optional target trim height in mm for raster input"
+    )
+    parser.add_argument(
+        "--fit",
+        choices=["contain", "cover"],
+        default="contain",
+        help="Aspect-ratio fit when both target width and height are given (default: contain, never stretches)",
+    )
+    parser.add_argument(
         "--bleed-mode",
-        choices=["mirror", "crop"],
-        default="mirror",
-        help="Raster bleed strategy: mirror (extend edges, default) or crop (outer bleed already in image)",
+        choices=["auto", "mirror", "solid", "crop"],
+        default="auto",
+        help="Raster bleed strategy: auto (solid for flat bg, mirror for full-bleed), mirror, solid, or crop",
+    )
+    parser.add_argument(
+        "--die-cut-mm",
+        type=float,
+        default=None,
+        help="Optional outward vector die-cut contour offset in mm (e.g. 2.0 for stickers/standees)",
+    )
+    parser.add_argument(
+        "--linked-svg",
+        default=None,
+        help="Optional lightweight Illustrator SVG path linking the bleed PNG plus vector die-cut/crop marks",
+    )
+    parser.add_argument(
+        "--scale",
+        default="auto",
+        help="PDF scale factor ('auto', '1:10', or float <= 1.0); auto-scales when exceeding PDF 1.3 5080 mm ceiling",
     )
     parser.add_argument(
         "--cmyk-tiff", default=None, help="Optional secondary 300 DPI CMYK TIFF output path (raster mode)"
@@ -563,22 +997,57 @@ def main() -> None:
     if not icc:
         raise SystemExit(
             "No CMYK ICC profile found (e.g. JapanColor2001Coated.icc).\n"
-            "Pass --icc-profile /path/to/JapanColor2001Coated.icc or install icc-profiles."
+            "Pass --icc-profile /path/to/JapanColor2001Coated.icc or install icc-profiles / ghostscript."
         )
 
+    diecut_loops = None
+    scale_factor = 1.0
+    final_output = args.output_file
+
     if is_raster:
-        bled_img, trim_w_mm, trim_h_mm, eff_dpi, _metrics = prepare_raster_for_print(
+        bled_img, trim_w_mm, trim_h_mm, eff_dpi, metrics = prepare_raster_for_print(
             args.input_file,
             bleed_mm=args.bleed_mm,
             dpi=args.dpi,
             target_width_mm=args.target_width_mm,
             bleed_mode=args.bleed_mode,
+            target_height_mm=args.target_height_mm,
+            fit_mode=args.fit,
         )
+        if args.die_cut_mm and args.die_cut_mm > 0:
+            trim_img = metrics["trim_img"]
+            diecut_loops = generate_diecut_beziers(trim_img, trim_w_mm, trim_h_mm, args.die_cut_mm, eff_dpi)
+            print(f"[Die-Cut] Generated {len(diecut_loops)} smooth vector loop(s) at +{args.die_cut_mm:.1f} mm offset")
+
+        if args.linked_svg:
+            linked_png = os.path.splitext(args.linked_svg)[0] + "_bleed.png"
+            bled_img.save(linked_png, format="PNG")
+            emit_linked_bleed_svg(
+                args.linked_svg,
+                linked_png,
+                trim_w_mm,
+                trim_h_mm,
+                args.bleed_mm,
+                args.crop_marks,
+                diecut_loops=diecut_loops,
+            )
+
         if out_is_tiff:
             export_cmyk_tiff(bled_img, icc, args.output_file, eff_dpi)
             return
         if args.cmyk_tiff:
             export_cmyk_tiff(bled_img, icc, args.cmyk_tiff, eff_dpi)
+
+        margin_mm = (args.bleed_mm + 7.5) if args.crop_marks else args.bleed_mm
+        raw_total_w = trim_w_mm + 2.0 * margin_mm
+        raw_total_h = trim_h_mm + 2.0 * margin_mm
+        scale_factor = parse_scale_factor(args.scale, raw_total_w, raw_total_h)
+        if scale_factor < 0.9999:
+            final_output = resolve_scaled_output_path(args.output_file, scale_factor)
+            print(
+                f"[Scale Mode] Canvas {raw_total_w:.1f}x{raw_total_h:.1f}mm exceeds PDF 1.3 "
+                f"({MAX_PDF13_MM:.0f}mm); exporting at scale {scale_factor:g} -> {final_output}"
+            )
 
     gs = shutil.which("gs")
     if not gs:
@@ -591,23 +1060,39 @@ def main() -> None:
             "Install on Ubuntu/Debian: sudo apt-get install -y ghostscript icc-profiles" + hint
         )
 
-    with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tf:
-        rgb_pdf = tf.name
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        rgb_pdf = os.path.join(tmp_dir, "input_rgb.pdf")
+        # Copy ICC to a whitespace-free temp path so Ghostscript -dSAFER reads macOS ColorSync profiles cleanly
+        safe_icc = os.path.join(tmp_dir, "profile.icc")
+        shutil.copy2(icc, safe_icc)
 
-    try:
         if is_raster:
-            w_mm, h_mm = raster_to_rgb_pdf(bled_img, rgb_pdf, trim_w_mm, trim_h_mm, args.bleed_mm, args.crop_marks)
+            w_mm, h_mm = raster_to_rgb_pdf(
+                bled_img,
+                rgb_pdf,
+                trim_w_mm,
+                trim_h_mm,
+                args.bleed_mm,
+                args.crop_marks,
+                diecut_loops=diecut_loops,
+                scale_factor=scale_factor,
+            )
         else:
             w_mm, h_mm = parse_svg_mm(args.input_file)
             svg_to_rgb_pdf(args.input_file, rgb_pdf, w_mm, h_mm)
 
-        subprocess.run(build_gs_command(gs, icc, rgb_pdf, args.output_file), check=True)
-        finalize_cmyk_pdf(args.output_file, w_mm, h_mm, args.bleed_mm, args.crop_marks, icc_path=icc)
-        preflight_check(args.output_file)
-        print(f"Exported CMYK PDF/X-1a: {args.output_file} (ICC: {os.path.basename(icc)})")
-    finally:
-        if os.path.exists(rgb_pdf):
-            os.unlink(rgb_pdf)
+        subprocess.run(build_gs_command(gs, safe_icc, rgb_pdf, final_output), check=True)
+        finalize_cmyk_pdf(
+            final_output,
+            w_mm,
+            h_mm,
+            args.bleed_mm,
+            args.crop_marks,
+            icc_path=icc,
+            scale_factor=scale_factor,
+        )
+        preflight_check(final_output)
+        print(f"Exported CMYK PDF/X-1a: {final_output} (ICC: {os.path.basename(icc)})")
 
 
 if __name__ == "__main__":

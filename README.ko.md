@@ -34,10 +34,10 @@
 | 그냥 인쇄／일반 트레이싱 시 잠재 문제 | `raster-to-print`의 해결 방식 |
 | :--- | :--- |
 | **인쇄소 폰트 누락으로 레이아웃 깨짐·작은 글자 뭉개짐** | Trace-First 전략 적용(제목과 `>= 2.8 px` 선명한 텍스트는 직접 트레이싱해 원본 서체 유지). 초소형 텍스트만 다국어 CJK／`--font-dir` 브랜드 폰트로 폴백 후 **100% 윤곽선 변환**(`<text>` 요소 0개) |
-| **기업 로고 비율 왜곡·인접 색상 사이 흰 틈 발생** | 단색／그라데이션 자동 배경 제거 + `2×/4×` 슈퍼샘플링 + `vtracer` 스택 스플라인 곡선으로 흰 틈을 없애고 `resvg-py`로 충실도 자동 검증 |
+| **로고 왜곡·내부 흰 하이라이트 뚫림·인접 색 사이 흰 틈 발생** | 경계 Flood-Fill 및 그라데이션 배경 제거(내부 흰색 하이라이트와 연한 크림색 보존) + `2×/4×` 슈퍼샘플링 + `vtracer` 스택 스플라인, `resvg-py` 충실도 자동 검증 |
 | **QR 코드 모서리가 둥글어지거나 중앙 브랜드 로고가 손실되어 스캔 불가** | 일반·브랜드 로고 QR 코드 모두 **90° 직각 폴리곤**(`--sharp`, 중앙 로고 및 색상 보존)으로 트레이싱하고 `zxing-cpp`(OpenCV 폴백)로 원본 대비 페이로드 일치 여부를 자동 검증 |
-| **도련 부족으로 재단 후 흰 테두리 발생·실제 치수 및 재단선 누락** | 300 DPI 물리 `mm` 규격 기록, 사방 도련(기본 `3 mm`) 자동 확장 및 별도 레이어 코너 재단선 추가 |
-| **RGB 파일 반려·검은 글자가 4도 검정으로 번짐** | `DeviceCMYK` **PDF/X-1a**(아시아 `JapanColor`／유럽 `FOGRA39`／북미 `GRACoL` 지원) 출력, 검은 텍스트·QR을 단색 **순흑 `100% K`**로 정규화 및 `pikepdf` 프리플라이트 수행 |
+| **도련 부족·대형 비율 왜곡·스티커 칼선 누락** | 물리 `mm` 규격(`--fit contain|cover`, 시청 거리 DPI, `5080 mm` 초과 자동 축척 지원), 사방 도련(기본 `3 mm`), 코너 재단선 및 선택형 순수 벡터 `--die-cut-mm` 칼선 자동 생성 |
+| **RGB 반려·PDF 래스터 손실 압축·검은 글자 4도 번짐** | 무손실 `FlateEncode` `DeviceCMYK` **PDF/X-1a**(아시아 `JapanColor`／유럽 `FOGRA39`／북미 `GRACoL`, Ghostscript `default_cmyk.icc` 폴백) 출력, 검은 텍스트·QR을 **순흑 `100% K`**로 정규화 및 `pikepdf` 프리플라이트 |
 | **이중 겹침·위치 틀어짐 누락, 실사 사진 강제 벡터화로 품질 저하** | 아웃라인 전 트레이싱-텍스트 겹침 검사 및 2단계 시각 차이 히트맵 검증 수행. 전체 실사 사진·회화·3D는 **다이렉트 래스터 프리프레스**로 자동 전환하고 부분 사진은 절대 자동 트레이싱하지 않음 |
 
 **Linux**와 **macOS** 모두에서 한 줄 명령으로 두 가지 인쇄용 산출물을 생성합니다.
@@ -114,7 +114,7 @@ agy plugin install https://github.com/sylphlin/raster-to-print
 | AI 생성 포스터, 전단지, 인포그래픽, 원페이저, 대형 세로 배너(예: `2:5`) | ✅ 최적 | Trace-First 벡터화, 도련·재단선 및 CMYK PDF/X-1a 전체 파이프라인 실행 |
 | `.ai` / `.psd` 원본을 분실한 고해상도 완성 이미지 | ✅ 지원 | 편집 가능한 레이어 SVG 및 인쇄용 PDF 재구성 |
 | 인물 사진·제품 실사 사진이 일부 포함된 혼합 레이아웃 | ✅ 하이브리드 | 사진 영역은 자동 트레이싱 없이 고해상도 래스터 레이어로 유지하고 로고·텍스트·QR만 순수 벡터화 |
-| 순수 실사 사진, 수채화·유화·질감 일러스트, 실사형 3D 렌더링 | ✅ 래스터 직출력 | 벡터화 없이 `export_cmyk_pdf.py`로 자동 분기하여 `3 mm` 미러 도련·`100% K` 재단선 포함 **CMYK PDF/X-1a**(선택형 300 DPI CMYK TIFF 및 300/150 DPI 권장 크기 안내) 생성 |
+| 순수 실사 사진, 소프트 셰이딩 2.5D 일러스트, 수채화·유화, 3D 렌더링 | ✅ 래스터 직출력 | 벡터화 없이 `export_cmyk_pdf.py`로 무손실 **CMYK PDF/X-1a**(단색／미러 도련, `--fit contain|cover`, 시청 거리 DPI, 선택형 `--die-cut-mm` 벡터 칼선, `5080 mm` 초과 자동 축척 및 선택형 CMYK TIFF) 생성 |
 | 저해상도 또는 채팅창에서 압축된 썸네일 이미지 | ❌ 자동 차단 | 중단 후 `@파일` 또는 로컬 고해상도 원본 경로 재입력을 안내 |
 
 *(참고: 초소형 글자 `stroke < 2.8 px` 또는 원본이 흐린 텍스트는 폰트 윤곽선 변환으로 자동 폴백됩니다. 특수 상용 서체를 쓴 본문은 `--font-dir`로 브랜드 폰트 폴더를 지정하거나, 출력된 SVG를 Illustrator에서 미세 조정하세요.)*
@@ -207,13 +207,13 @@ raster-to-print/
 │   └── raster-to-print/
 │       ├── SKILL.md             # Agent Skill 명세서
 │       └── scripts/
-│           ├── inspect_image.py         # 해상도 확인, zxing-cpp/OpenCV QR 디코딩, 일치 검증 및 2D 타일 분할
-│           ├── trace_region.py          # Trace-First 그라데이션 제거, VTracer --out/--id/--sharp 및 충실도 검증
+│           ├── inspect_image.py         # 해상도·그라데이션 판별, 시청 거리 DPI 계산, QR 디코딩/일치 검증 및 2D 분할
+│           ├── trace_region.py          # Flood-Fill/그라데이션 제거, VTracer --out/--id/--sharp/--upscale 및 충실도 검증
 │           ├── assemble_svg.py          # 로컬 제로 토큰 SVG 조각 조립 도구 (data-include / INCLUDE)
 │           ├── outline_svg_text.py      # 초소형 글자 폴백 엔진 (--font-dir, 4단계 굵기, textLength, -o)
-│           ├── finalize_svg.py          # 원패스 자동 조립, 겹침 검사, 아웃라인, 도련, 시각 차이 및 QR 일치 검증
-│           └── export_cmyk_pdf.py       # CMYK PDF/X-1a(SVG·래스터 직출력), CMYK TIFF 및 프리플라이트
+│           ├── finalize_svg.py          # 자동 조립, 겹침 검사, 아웃라인, 도련, 시각 차이, 300% 확대 및 QR 일치 검증
+│           └── export_cmyk_pdf.py       # 무손실 CMYK PDF/X-1a(SVG·래스터 직출력, fit, 축척, 칼선) 및 프리플라이트
 ├── tests/
-│   └── test_raster_to_print.py  # 타일 분할, 로고 충실도, SVG 조립, QR 일치, CJK 폰트 및 CMYK PDF 테스트
+│   └── test_raster_to_print.py  # 타일 분할, Flood-Fill, 조립, QR 일치, 칼선, CJK 폰트 및 CMYK PDF 테스트
 └── README*.md
 ```

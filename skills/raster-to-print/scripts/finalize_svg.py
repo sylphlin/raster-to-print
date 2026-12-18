@@ -433,6 +433,71 @@ def verify_visual_diff(
     }
 
 
+def save_zoom_comparison(
+    source_image_path: str,
+    preview_img: Image.Image,
+    bleed_vb: tuple[float, float, float, float],
+    trim_vb: tuple[float, float, float, float],
+    out_path: str,
+    zoom_box: tuple[int, int, int, int] | None = None,
+    zoom_factor: int = 3,
+) -> dict[str, float | str]:
+    """Save a 300% side-by-side (Original | Vector Render) zoom comparison for a target box or image center."""
+    import numpy as np
+
+    Image.MAX_IMAGE_PIXELS = None
+    src_rgba = Image.open(source_image_path).convert("RGBA")
+    bg_white = Image.new("RGBA", src_rgba.size, (255, 255, 255, 255))
+    src_rgb = Image.alpha_composite(bg_white, src_rgba).convert("RGB")
+    sw, sh = src_rgb.size
+
+    preview_trim = _crop_preview_to_trim(preview_img, bleed_vb, trim_vb).resize((sw, sh), Image.Resampling.LANCZOS)
+
+    if zoom_box is not None:
+        zx, zy, zw, zh = zoom_box
+    else:
+        zw = max(64, min(320, sw // 3))
+        zh = max(64, min(320, sh // 3))
+        zx = max(0, (sw - zw) // 2)
+        zy = max(0, (sh - zh) // 2)
+
+    x0 = max(0, min(sw - 1, zx))
+    y0 = max(0, min(sh - 1, zy))
+    x1 = max(x0 + 1, min(sw, zx + zw))
+    y1 = max(y0 + 1, min(sh, zy + zh))
+
+    s_crop = src_rgb.crop((x0, y0, x1, y1))
+    p_crop = preview_trim.crop((x0, y0, x1, y1))
+    s_arr = np.array(s_crop, dtype=np.float32)
+    p_arr = np.array(p_crop, dtype=np.float32)
+    mae = float(np.abs(p_arr - s_arr).mean())
+
+    # Global SSIM proxy over the cropped region (zero extra dependency)
+    mu_s, mu_p = float(s_arr.mean()), float(p_arr.mean())
+    var_s = float(((s_arr - mu_s) ** 2).mean())
+    var_p = float(((p_arr - mu_p) ** 2).mean())
+    cov = float(((s_arr - mu_s) * (p_arr - mu_p)).mean())
+    c1, c2 = (0.01 * 255.0) ** 2, (0.03 * 255.0) ** 2
+    ssim = ((2.0 * mu_s * mu_p + c1) * (2.0 * cov + c2)) / ((mu_s**2 + mu_p**2 + c1) * (var_s + var_p + c2))
+
+    cw, ch = s_crop.size
+    up_w, up_h = cw * zoom_factor, ch * zoom_factor
+    s_up = s_crop.resize((up_w, up_h), Image.Resampling.NEAREST)
+    p_up = p_crop.resize((up_w, up_h), Image.Resampling.NEAREST)
+    canvas = Image.new("RGB", (up_w * 2 + 6, up_h), (180, 180, 180))
+    canvas.paste(s_up, (0, 0))
+    canvas.paste(p_up, (up_w + 6, 0))
+    out_parent = os.path.dirname(os.path.abspath(out_path))
+    if out_parent:
+        os.makedirs(out_parent, exist_ok=True)
+    canvas.save(out_path)
+    print(
+        f"[Zoom Compare {zoom_factor * 100}%] Saved {out_path} | box=({x0},{y0},{x1 - x0},{y1 - y0}) | "
+        f"SSIM={ssim:.3f} | MAE={mae:.1f}"
+    )
+    return {"path": out_path, "ssim": ssim, "mae": mae}
+
+
 def render_preview(
     svg_path: str,
     stem: str,
@@ -442,6 +507,8 @@ def render_preview(
     traced_boxes: list[tuple[str, float, float, float, float]] | None = None,
     diff_out: str | None = None,
     qr_manifest: str | None = None,
+    zoom_box: tuple[int, int, int, int] | None = None,
+    zoom_center: bool = False,
 ) -> dict[str, object] | None:
     """Render SVG via resvg-py for tile clarity, slice adaptive 2D tiles, and verify QR parity and visual diff."""
     with open(svg_path, encoding="utf-8") as f:
@@ -522,6 +589,15 @@ def render_preview(
             diff_out=diff_out or f"{stem}_diff.png",
             always_save_diff=diff_out is not None,
         )
+        if zoom_box is not None or zoom_center:
+            save_zoom_comparison(
+                source_image_path=source_image,
+                preview_img=img,
+                bleed_vb=bleed_vb,
+                trim_vb=trim_vb,
+                out_path=f"{stem}_zoom_compare.png",
+                zoom_box=zoom_box,
+            )
     return qr_result
 
 
@@ -552,6 +628,16 @@ def main() -> None:
         help="Optional Step 1 inspect_image.py --json manifest for QR payload parity verification",
     )
     parser.add_argument("--diff-out", default=None, help="Optional explicit path for 3-panel visual diff PNG")
+    parser.add_argument(
+        "--zoom-box",
+        default=None,
+        help="Optional x,y,w,h box (in source px) to save a 300%% side-by-side zoom comparison PNG",
+    )
+    parser.add_argument(
+        "--zoom-center",
+        action="store_true",
+        help="Save a 300%% side-by-side zoom comparison PNG centered on the artwork",
+    )
     parser.add_argument("--cjk-font", default=None, help="Optional explicit CJK font path")
     parser.add_argument("--latin-font", default=None, help="Optional explicit Latin font path")
     parser.add_argument("--font-dir", default=None, help="Optional brand font directory for fallback text")
@@ -603,6 +689,7 @@ def main() -> None:
     trim_vb = add_bleed_and_marks(outlined_svg, bleed_svg, args.bleed_mm, args.crop_marks, args.dpi)
 
     # 4. Render full preview + adaptive 2D tiles, verify QR parity, and run optional visual diff gate
+    parsed_zoom = inspect_image.parse_qr_region(args.zoom_box) if args.zoom_box else None
     render_preview(
         bleed_svg,
         stem,
@@ -612,6 +699,8 @@ def main() -> None:
         traced_boxes=traced_boxes,
         diff_out=args.diff_out,
         qr_manifest=args.qr_manifest,
+        zoom_box=parsed_zoom,
+        zoom_center=args.zoom_center,
     )
 
 

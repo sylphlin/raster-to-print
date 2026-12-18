@@ -21,9 +21,9 @@ Convert a high-resolution raster poster, flyer, or infographic into a print-read
 
 ## Workflow (5 Steps)
 
-### Step 1: Inspect Resolution, Decode QR Codes & Visually Assess Content
+### Step 1: Inspect Resolution, Surface Triage, Decode QR Codes & Assess Content
 
-Run `scripts/inspect_image.py` to check dimensions, decode QR codes with multi-strategy fallback (`zxing-cpp` preferred, OpenCV fallback) and bounding boxes, save an optional ground-truth JSON manifest (`--json`), and slice adaptive 2D whitespace-aligned tiles (`1xN` tall, `Mx1` wide, `NxN` large square, resized to `1536 px` per tile for high-resolution multimodal vision token budgets):
+Run `scripts/inspect_image.py` to check dimensions, classify `bg_type` and `gradient_score` (flat graphic vs. soft-shaded illustration/photo), decode QR codes with multi-strategy fallback (`zxing-cpp` preferred, OpenCV fallback) and bounding boxes, compute viewing-distance print pixel budgets (when `--preset` or `--target-width-mm`/`--target-height-mm` is given), save a ground-truth JSON manifest (`--json`), and slice adaptive 2D whitespace-aligned tiles (`1xN` tall, `Mx1` wide, `NxN` large square, resized to `1536 px` per tile):
 
 ```bash
 uv run --with pillow --with numpy --with opencv-python-headless --with zxing-cpp \
@@ -32,10 +32,12 @@ uv run --with pillow --with numpy --with opencv-python-headless --with zxing-cpp
 ```
 
 - **Downscaled Upload Guard**: If the image was downscaled by a chat upload (blurry small text or unreadable QR code), stop and ask the user for `@file` or the local path to the high-resolution original.
-- **3-Track Content Routing (Visual Judgment)**:
-  - **Track A — Vector Graphic / Poster / Infographic / Logo**: Proceed through Steps 2–5 (Trace-First vector SVG + CMYK PDF/X-1a).
-  - **Track B — Pure Photograph / Watercolor / Oil Painting / Photorealistic 3D Render**: Do **NOT** trace or vectorize. Briefly tell the user that continuous-tone artwork prints best as direct raster prepress, and jump straight to **Step 5 (Direct Raster Prepress)** via `export_cmyk_pdf.py` (adds `3 mm` mirror-edge bleed, vector `100% K` crop marks, `TrimBox`/`BleedBox`, regional CMYK PDF/X-1a, optional 300 DPI CMYK TIFF, and reports exact max print sizes at 300/150 DPI). Stop and warn only if effective resolution is `< 150 DPI` at the requested print size.
-  - **Track C — Mixed Layout (Photo Background or Local Portrait + Crisp Logo/Text/QR)**: NEVER trace photographic regions with `vtracer`. Keep photos as untouched high-resolution embedded raster layers while tracing/outlining crisp logos, headlines, and QR codes on top, then export unified CMYK PDF/X-1a.
+- **3-Track Content Routing (Visual Judgment + Surface Triage)**:
+  - **Track A — Vector Graphic / Poster / Infographic / Flat Logo**: Proceed through Steps 2–5 (Trace-First vector SVG + CMYK PDF/X-1a).
+  - **Track B — Pure Photograph / Soft-Shaded 2.5D Illustration / Watercolor / Oil Painting / Photorealistic 3D Render (No QR or Dense Text)**: Do **NOT** trace or vectorize. Briefly tell the user that continuous-tone artwork prints best as direct raster prepress, and jump straight to **Step 5 (Direct Raster Prepress)** via `export_cmyk_pdf.py`.
+    - **Print Size Prompt Rule**: If the user did not specify a physical print size, ask before exporting (offer native 300 DPI size from `native_300dpi_mm`, small stickers/cards like `50–100 mm`, standard `A4`/`A3`, or custom mm; confirm `--fit contain` vs. `cover` if aspect ratios differ by `> 2%`, and ask whether a `--die-cut-mm` contour is needed for stickers/standees).
+    - **Viewing-Distance DPI**: Near-view (`<= 350 mm`) uses `300 DPI`, medium (`350–700 mm`) `250 DPI`, large banners (`700–1500 mm`) `150 DPI`, backdrops (`1500–3000 mm`) `100 DPI`, and billboards (`> 3000 mm`) `72 DPI`. Warn if effective DPI falls below the viewing-distance standard.
+  - **Track C — Mixed Layout (Photo/Soft Art Background or Local Portrait + Crisp Logo/Text/QR)**: NEVER trace photographic regions with `vtracer`. Keep photos as untouched high-resolution embedded raster layers while tracing/outlining crisp logos, headlines, and QR codes on top, then export unified CMYK PDF/X-1a.
 
 ### Step 2: Trace-First Foreground Extraction (Logos, Typography & QR Codes)
 
@@ -43,7 +45,7 @@ Use an **Optical 3-Tier Strategy** to minimize font dependency and preserve exac
 
 1. **Backgrounds & Smooth Gradients**: Reconstruct solid backgrounds, cards, and smooth gradients as native SVG `<rect>` / `<linearGradient>` elements in Step 3 so gradients print without banding and extend cleanly into `3 mm` bleed.
 2. **Trace-First Foreground (Default for Logos, Icons, Headlines & Crisp Text)**:
-   - Trace **all** brand logos, partner marks, icons, headlines, subheadings, labels, and crisp body text directly with `scripts/trace_region.py --mode vtracer --colors 8 --out /tmp/traces/<name>.svgfrag` (writes path geometry straight to disk and prints a compact 1-line summary to avoid stdout token bloat; optionally pass `--id <group_id>` for Illustrator layer organization).
+   - Trace **all** brand logos, partner marks, icons, headlines, subheadings, labels, and crisp body text directly with `scripts/trace_region.py --mode vtracer --colors 8 --out /tmp/traces/<name>.svgfrag` (uses border flood-fill `--bg-mode floodfill` by default on flat backgrounds to preserve interior white highlights and pale cream edges, plus automatic gradient plane removal and `2×`/`4×` supersampling or explicit `--upscale`; writes path geometry straight to disk and prints a compact 1-line summary to avoid stdout token bloat; optionally pass `--id <group_id>` for Illustrator layer organization).
    - Leave 40–60 px margin around bounding boxes so ascenders (`b`, `d`, `h`, `l`) and descenders (`g`, `p`, `q`, `y`) are never clipped.
    - Keep the traced fragment whenever `stderr` reports `[Logo Fidelity PASS]` and `stroke >= 2.8px` (zero font dependency).
    - **QR Codes (Preserve Branded Artwork)**:
@@ -76,7 +78,7 @@ uv run --with fonttools --with uharfbuzz --with resvg-py --with pillow --with nu
   /path/to/poster_raw.svg --source-image /path/to/original.png --qr-manifest /tmp/source_inspect.json --bleed-mm 3 --crop-marks
 ```
 
-- **Act on `[Overlap WARNING]`, `[Visual Diff WARNING]`, and `[QR Parity FAIL]`**: `finalize_svg.py` finishes writing all preview tiles and `<stem>_diff.png` so you can diagnose issues and edit the compact `poster_raw.svg` or re-trace individual fragments in Steps 2–3. Resolve every warning and confirm `[QR Parity PASS]` (or verify standalone via `inspect_image.py --image <preview.png> --verify-qr-against <source_inspect.json>`) before running Step 5.
+- **Act on `[Overlap WARNING]`, `[Visual Diff WARNING]`, and `[QR Parity FAIL]`**: `finalize_svg.py` finishes writing all preview tiles and `<stem>_diff.png` (pass `--zoom-center` or `--zoom-box x,y,w,h` to also emit a 300% side-by-side detail check `<stem>_zoom_compare.png`) so you can diagnose issues and edit the compact `poster_raw.svg` or re-trace individual fragments in Steps 2–3. Resolve every warning and confirm `[QR Parity PASS]` (or verify standalone via `inspect_image.py --image <preview.png> --verify-qr-against <source_inspect.json>`) before running Step 5.
 - **Inspect High-Res 2D Preview Tiles**: Whenever `<stem>_preview_tile_r*_c*.png` files are generated (tall posters, wide banners, or large square boards), ALWAYS inspect the tiles (not just the compressed full overview) to confirm zero ghosted/double-drawn glyphs, zero text overlap, accurate logos, intact center QR logos, and valid `[QR Parity PASS]`. Fix any issues in Steps 2–3 before exporting PDF.
 
 ### Step 5: Export CMYK PDF/X-1a & Preflight (`export_cmyk_pdf.py`)
@@ -91,16 +93,16 @@ uv run --with pikepdf \
   --bleed-mm 3 --crop-marks --region auto
 ```
 
-For **Track B (Direct Raster Prepress — Photos, Watercolors, Oil Paintings, 3D Renders)**, pass the high-resolution raster image directly (no Chrome/SVG needed; supports `--target-width-mm`, `--bleed-mode mirror|crop`, and optional `--cmyk-tiff` or `.tif` output when Ghostscript is absent):
+For **Track B (Direct Raster Prepress — Photos, Soft-Shaded Illustrations, Watercolors, Oil Paintings, 3D Renders)**, pass the high-resolution raster image directly (no Chrome/SVG needed; supports `--target-width-mm`, `--target-height-mm`, `--fit contain|cover`, `--bleed-mode auto|mirror|solid|crop`, optional smooth vector `--die-cut-mm 2.0` + `--linked-svg` for stickers/standees, automatic `--scale` downscaling above the PDF 1.3 `5080 mm` ceiling, and optional `--cmyk-tiff` or `.tif` output when Ghostscript is absent):
 
 ```bash
-uv run --with pikepdf --with pillow --with numpy \
+uv run --with pikepdf --with pillow --with numpy --with opencv-python-headless \
   python3 <SKILL_DIR>/scripts/export_cmyk_pdf.py \
   /path/to/artwork_highres.png \
   /path/to/artwork_print_cmyk.pdf \
-  --bleed-mm 3 --bleed-mode mirror --crop-marks --region auto
+  --bleed-mm 3 --bleed-mode auto --crop-marks --region auto
 ```
 
-- `--region auto` uses OS locale first (so traveling users keep their home standard: Asia `JapanColor`, EU `FOGRA39`, NA `GRACoL`) and warns if locale and timezone differ. Override with `--region asia|eu|na` or `--icc-profile`.
-- `export_cmyk_pdf.py` writes `TrimBox`/`BleedBox`, normalizes black text and QR codes to single-channel `100% K` pure black, and runs automated `pikepdf` preflight (verifying PDF 1.3, `OutputIntents`, 0 fonts, 0 `DeviceRGB`, and 0 `SMask`).
+- `--region auto` uses OS locale first (so traveling users keep their home standard: Asia `JapanColor`, EU `FOGRA39`, NA `GRACoL`), warns if locale and timezone differ, and falls back to Ghostscript built-in `default_cmyk.icc` on fresh setups without commercial ICC profiles. Override with `--region asia|eu|na` or `--icc-profile`.
+- `export_cmyk_pdf.py` disables Ghostscript lossy JPEG re-compression/downsampling (`FlateEncode`), writes `TrimBox`/`BleedBox`, PDF/X-1a `OutputIntents` and `DocInfo`, normalizes black vector text and QR codes to single-channel `100% K` pure black, and runs automated `pikepdf` preflight (verifying PDF 1.3, `OutputIntents`, 0 fonts, 0 `DeviceRGB`, and 0 `SMask`).
 - Deliver `<stem>_print_bleed.svg` + `<stem>_print_cmyk.pdf` for Vector/Hybrid layouts, or `<stem>_print_cmyk.pdf` (plus optional CMYK TIFF and 300/150 DPI print-size report) for Direct Raster Prepress.

@@ -17,6 +17,19 @@ MAX_TILE_ASPECT = 1.5
 MAX_COLS = 4
 MAX_ROWS = 6
 GUTTER_ENERGY_THRESHOLD = 3.5  # Mean |dRGB| edge energy ceiling for a valid whitespace gutter
+GRADIENT_SOFT_THRESHOLD = 5.0  # 16-color quantization MAE threshold separating flat vs soft-shaded art
+MM_PER_INCH = 25.4
+MAX_PDF13_MM = 5080.0  # PDF 1.3 single-page limit (200 in / 14400 pt)
+
+PRINT_PRESETS_MM: dict[str, tuple[float, float]] = {
+    "a4": (210.0, 297.0),
+    "a3": (297.0, 420.0),
+    "a5": (148.0, 210.0),
+    "postcard": (105.0, 148.0),
+    "sticker-50": (50.0, 50.0),
+    "sticker-80": (80.0, 80.0),
+    "sticker-100": (100.0, 100.0),
+}
 
 
 def _get_zxing():
@@ -658,18 +671,161 @@ def format_qr_parity_report(result: dict[str, object]) -> list[str]:
     return lines
 
 
+def select_viewing_distance_dpi(long_edge_mm: float) -> float:
+    """Return industry viewing-distance target DPI from final trim long edge in mm."""
+    if long_edge_mm <= 350.0:
+        return 300.0
+    if long_edge_mm <= 700.0:
+        return 250.0
+    if long_edge_mm <= 1500.0:
+        return 150.0
+    if long_edge_mm <= 3000.0:
+        return 100.0
+    return 72.0
+
+
+def analyze_image_surface(img: Image.Image) -> tuple[str, float]:
+    """Classify background type and measure 16-color quantization gradient score (MAE).
+
+    Args:
+        img: Source PIL image.
+
+    Returns:
+        A tuple of (bg_type, gradient_score), where bg_type is 'solid-white',
+        'solid-color', or 'full-bleed', and higher gradient_score indicates continuous
+        soft shading or photographic gradients.
+    """
+    rgba = img.convert("RGBA")
+    bg_white = Image.new("RGBA", rgba.size, (255, 255, 255, 255))
+    rgb_img = Image.alpha_composite(bg_white, rgba).convert("RGB")
+    rgb_img.thumbnail((512, 512), Image.Resampling.LANCZOS)
+    arr = np.array(rgb_img, dtype=np.float32)
+
+    border = np.concatenate([arr[0, :], arr[-1, :], arr[:, 0], arr[:, -1]], axis=0)
+    med = np.median(border, axis=0)
+    std_max = float(np.std(border, axis=0).max())
+    bg_type = ("solid-white" if float(med.min()) >= 245.0 else "solid-color") if std_max < 8.0 else "full-bleed"
+
+    quant = rgb_img.quantize(colors=16, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE).convert("RGB")
+    q_arr = np.array(quant, dtype=np.float32)
+    diff = np.abs(arr - q_arr).mean(axis=2)
+
+    if bg_type != "full-bleed":
+        fg_mask = np.linalg.norm(arr - med, axis=2) > 12.0
+        score = float(diff[fg_mask].mean()) if fg_mask.any() else float(diff.mean())
+    else:
+        score = float(diff.mean())
+    return bg_type, round(score, 2)
+
+
+def compute_print_budget(
+    w: int,
+    h: int,
+    target_width_mm: float | None = None,
+    target_height_mm: float | None = None,
+    preset: str | None = None,
+    bleed_mm: float = 3.0,
+    target_dpi: str = "auto",
+) -> dict[str, object]:
+    """Compute viewing-distance DPI, bleed-inclusive required pixels, upscale tier, and PDF scale guard."""
+    native_w = round(w / 300.0 * MM_PER_INCH, 1)
+    native_h = round(h / 300.0 * MM_PER_INCH, 1)
+
+    tw = target_width_mm
+    th = target_height_mm
+    if preset:
+        key = preset.strip().lower()
+        if key not in PRINT_PRESETS_MM:
+            raise ValueError(f"Unknown --preset '{preset}'. Valid: {', '.join(sorted(PRINT_PRESETS_MM))}")
+        pw, ph = PRINT_PRESETS_MM[key]
+        tw = tw if tw is not None else pw
+        th = th if th is not None else ph
+
+    if tw is None and th is None:
+        return {
+            "size_specified": False,
+            "native_300dpi_mm": [native_w, native_h],
+            "target_mm": None,
+            "target_dpi": None,
+            "effective_dpi": None,
+            "required_px": None,
+            "upscale_tier": None,
+            "aspect_ratio_mismatch": False,
+            "pdf_scale_factor": 1.0,
+        }
+
+    if tw is not None and th is None:
+        th = tw * (h / max(1.0, float(w)))
+    elif th is not None and tw is None:
+        tw = th * (w / max(1.0, float(h)))
+    assert tw is not None and th is not None
+
+    src_ar = w / max(1.0, float(h))
+    tgt_ar = tw / max(1e-6, th)
+    aspect_mismatch = abs(src_ar - tgt_ar) / max(src_ar, tgt_ar) > 0.02
+
+    dpi_val = select_viewing_distance_dpi(max(tw, th)) if target_dpi.strip().lower() == "auto" else float(target_dpi)
+    bled_w_mm = tw + 2.0 * bleed_mm
+    bled_h_mm = th + 2.0 * bleed_mm
+    eff_dpi = round(min(w / (bled_w_mm / MM_PER_INCH), h / (bled_h_mm / MM_PER_INCH)), 1)
+    req_w = math.ceil(bled_w_mm / MM_PER_INCH * dpi_val)
+    req_h = math.ceil(bled_h_mm / MM_PER_INCH * dpi_val)
+    req_long = max(req_w, req_h)
+    src_long = max(w, h)
+
+    if src_long >= req_long and eff_dpi >= dpi_val * 0.98:
+        tier = "none"
+    elif req_long <= 2048:
+        tier = "2k"
+    elif req_long <= 4096:
+        tier = "4k"
+    elif req_long <= 8192:
+        tier = "8k"
+    else:
+        tier = "8k+local-sr"
+
+    # Account for bleed + crop mark margins against PDF 1.3 5080 mm ceiling
+    canvas_long_mm = max(tw, th) + 2.0 * (bleed_mm + 7.5)
+    scale_factor = 1.0
+    if canvas_long_mm > MAX_PDF13_MM:
+        for cand in (0.5, 0.2, 0.1, 0.05, 0.02, 0.01):
+            if canvas_long_mm * cand <= MAX_PDF13_MM:
+                scale_factor = cand
+                break
+        else:
+            scale_factor = round(MAX_PDF13_MM / canvas_long_mm, 4)
+
+    return {
+        "size_specified": True,
+        "native_300dpi_mm": [native_w, native_h],
+        "target_mm": [round(tw, 1), round(th, 1)],
+        "target_dpi": dpi_val,
+        "effective_dpi": eff_dpi,
+        "required_px": [req_w, req_h],
+        "upscale_tier": tier,
+        "aspect_ratio_mismatch": aspect_mismatch,
+        "pdf_scale_factor": scale_factor,
+    }
+
+
 def inspect(
     image_path: str,
     crop_dir: str | None,
     qr_region: tuple[int, int, int, int] | None = None,
     json_out: str | None = None,
+    target_width_mm: float | None = None,
+    target_height_mm: float | None = None,
+    preset: str | None = None,
+    bleed_mm: float = 3.0,
+    target_dpi: str = "auto",
 ) -> dict[str, object]:
-    """Print image dimensions, QR payloads with bounding boxes, and optionally save tiles and JSON manifest."""
+    """Print image dimensions, surface triage, print budget, QR payloads, and optionally save tiles/JSON."""
     Image.MAX_IMAGE_PIXELS = None
     with Image.open(image_path) as img:
         w, h = img.size
         img_fmt = img.format or os.path.splitext(image_path)[1].lstrip(".").upper()
         cols, rows = compute_tile_grid(w, h)
+        bg_type, gradient_score = analyze_image_surface(img)
         print(f"Dimensions: {w} x {h} ({img_fmt}) | Recommended tile grid: {cols}x{rows}")
         if crop_dir:
             tiles = slice_image_tiles(img, crop_dir, prefix="tile")
@@ -679,12 +835,44 @@ def inspect(
                 print("Single-view size is already crisp; no tiling needed.")
 
     qr_list = detect_qr_codes_detailed(image_path, qr_region=qr_region)
+    has_qr = len(qr_list) > 0
     if qr_list:
         for item in qr_list:
             bx, by, bw, bh = item["bbox"]  # type: ignore[misc]
             print(f"QR[{item['index']}]: {item['payload']} | bbox=({bx},{by},{bw},{bh}) | method={item['method']}")
     else:
         print("QR: none detected")
+
+    if has_qr:
+        recommended_track = "track-a-vector"
+    elif gradient_score >= GRADIENT_SOFT_THRESHOLD:
+        recommended_track = "track-b-raster"
+    else:
+        recommended_track = "track-a-vector"
+
+    budget = compute_print_budget(
+        w,
+        h,
+        target_width_mm=target_width_mm,
+        target_height_mm=target_height_mm,
+        preset=preset,
+        bleed_mm=bleed_mm,
+        target_dpi=target_dpi,
+    )
+    nat_w, nat_h = budget["native_300dpi_mm"]  # type: ignore[misc]
+    print(
+        f"Surface: bg={bg_type} | gradient_score={gradient_score:.2f} | "
+        f"native_300dpi={nat_w:.1f}x{nat_h:.1f}mm | recommended_track={recommended_track}"
+    )
+    if budget["size_specified"]:
+        tw, th = budget["target_mm"]  # type: ignore[misc]
+        rw, rh = budget["required_px"]  # type: ignore[misc]
+        print(
+            f"Print Budget: target={tw:.1f}x{th:.1f}mm (+{bleed_mm:.1f}mm bleed) | "
+            f"target_dpi={budget['target_dpi']:.0f} | effective_dpi={budget['effective_dpi']:.1f} | "
+            f"required_px={rw}x{rh} | upscale_tier={budget['upscale_tier']} | "
+            f"aspect_mismatch={budget['aspect_ratio_mismatch']} | pdf_scale={budget['pdf_scale_factor']}"
+        )
 
     manifest = {
         "image": os.path.abspath(image_path),
@@ -693,7 +881,12 @@ def inspect(
         "format": img_fmt,
         "recommended_tile_grid": [cols, rows],
         "decoder": "zxing-cpp" if _get_zxing() is not None else "opencv",
+        "has_qr": has_qr,
         "qr_codes": qr_list,
+        "bg_type": bg_type,
+        "gradient_score": gradient_score,
+        "recommended_track": recommended_track,
+        **budget,
     }
     if json_out:
         out_parent = os.path.dirname(os.path.abspath(json_out))
@@ -711,6 +904,20 @@ def main() -> None:
     parser.add_argument("--crop-dir", default=None, help="Optional directory to save adaptive 2D tiles")
     parser.add_argument("--qr-region", default=None, help="Optional target QR region as x,y,w,h")
     parser.add_argument("--json", dest="json_out", default=None, help="Optional path to save inspection JSON manifest")
+    parser.add_argument("--target-width-mm", type=float, default=None, help="Optional target trim width in mm")
+    parser.add_argument("--target-height-mm", type=float, default=None, help="Optional target trim height in mm")
+    parser.add_argument(
+        "--preset",
+        choices=sorted(PRINT_PRESETS_MM.keys()),
+        default=None,
+        help="Optional print size preset (e.g. a4, a3, sticker-50, sticker-80, sticker-100)",
+    )
+    parser.add_argument("--bleed-mm", type=float, default=3.0, help="Bleed width in mm for pixel budget (default: 3.0)")
+    parser.add_argument(
+        "--target-dpi",
+        default="auto",
+        help="Target DPI ('auto' for viewing-distance standard, or numeric e.g. 300/250/150)",
+    )
     parser.add_argument(
         "--verify-qr-against",
         default=None,
@@ -727,7 +934,17 @@ def main() -> None:
             sys.exit(2)
         return
 
-    inspect(args.image, args.crop_dir, qr_region=qr_region, json_out=args.json_out)
+    inspect(
+        args.image,
+        args.crop_dir,
+        qr_region=qr_region,
+        json_out=args.json_out,
+        target_width_mm=args.target_width_mm,
+        target_height_mm=args.target_height_mm,
+        preset=args.preset,
+        bleed_mm=args.bleed_mm,
+        target_dpi=args.target_dpi,
+    )
 
 
 if __name__ == "__main__":

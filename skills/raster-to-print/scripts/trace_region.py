@@ -135,14 +135,66 @@ def estimate_bg_surface(rgb: np.ndarray) -> tuple[np.ndarray, np.ndarray, bool]:
     return bg_surface, bg_rgb, True
 
 
+def _label_connected_4(mask: np.ndarray) -> tuple[np.ndarray, int]:
+    """Label 4-connected foreground regions using scipy.ndimage or OpenCV fallback."""
+    try:
+        from scipy import ndimage
+
+        structure = np.array([[0, 1, 0], [1, 1, 1], [0, 1, 0]], dtype=np.int32)
+        labels, num = ndimage.label(mask, structure=structure)
+        return labels, int(num)
+    except ImportError:
+        import cv2
+
+        num, labels = cv2.connectedComponents(mask.astype(np.uint8), connectivity=4)
+        return labels, int(num - 1)
+
+
+def _floodfill_exterior_bg(bg_candidate: np.ndarray) -> np.ndarray:
+    """Return boolean mask of bg_candidate pixels connected to the outer image border."""
+    labels, num = _label_connected_4(bg_candidate)
+    if num <= 0:
+        return np.zeros_like(bg_candidate, dtype=bool)
+    border_labels = np.unique(np.concatenate([labels[0, :], labels[-1, :], labels[:, 0], labels[:, -1]]))
+    border_labels = border_labels[border_labels > 0]
+    if border_labels.size == 0:
+        return np.zeros_like(bg_candidate, dtype=bool)
+    return np.isin(labels, border_labels)
+
+
+def _remove_tiny_speckles(fg_mask: np.ndarray, min_area: int = 3) -> np.ndarray:
+    """Drop isolated tiny noise specks without eroding thin strokes or rings."""
+    if min_area <= 1 or not fg_mask.any():
+        return fg_mask
+    labels, num = _label_connected_4(fg_mask)
+    if num <= 1:
+        return fg_mask
+    counts = np.bincount(labels.ravel())
+    counts[0] = 0
+    if int(counts.max()) < min_area:
+        return fg_mask
+    keep = counts >= min_area
+    return keep[labels]
+
+
 def extract_bg_and_mask(
-    crop_rgba: Image.Image, threshold_scale: float = 1.0
+    crop_rgba: Image.Image,
+    threshold_scale: float = 1.0,
+    bg_mode: str = "floodfill",
+    bg_threshold: float = 8.0,
 ) -> tuple[np.ndarray, np.ndarray, float, bool, bool]:
-    """Build an adaptive foreground mask that cuts at the 50% anti-aliasing midpoint.
+    """Build an adaptive foreground mask with border flood-fill or global contrast thresholding.
+
+    For solid backgrounds in ``floodfill`` mode (default), exterior background is flooded
+    inward from image borders so interior white highlights (eyes, reflections) and pale
+    foreground edges (such as cream tones near white) are preserved. Anti-aliased high-gradient
+    outer fringes are still trimmed cleanly so thin text strokes keep accurate width.
 
     Args:
         crop_rgba: Cropped RGBA PIL image containing foreground graphics.
         threshold_scale: Multiplier applied to the adaptive contrast threshold.
+        bg_mode: Background removal strategy (``floodfill`` or ``global``).
+        bg_threshold: Euclidean RGB distance ceiling for exterior flood-fill background.
 
     Returns:
         A tuple of (fg_mask, bg_rgb, threshold, is_transparent_bg, is_gradient_bg).
@@ -168,10 +220,19 @@ def extract_bg_and_mask(
     base_thr = float(np.clip(fg_ref * 0.48, 32.0, 160.0))
     thr = float(np.clip(base_thr * threshold_scale, 24.0, 220.0))
 
-    # Preserve flat pastel fills while keeping high-gradient anti-aliased fringes cut at 50%
     gx = np.abs(np.diff(rgb, axis=1, prepend=rgb[:, :1, :])).mean(axis=2)
     gy = np.abs(np.diff(rgb, axis=0, prepend=rgb[:1, :, :])).mean(axis=2)
     grad = gx + gy
+
+    if bg_mode == "floodfill" and not is_grad:
+        eff_bg_thr = float(np.clip(bg_threshold * threshold_scale, 2.0, 60.0))
+        # Flood exterior flat background and high-gradient AA fringes, while stopping at pale fills
+        bg_cand = (dist <= eff_bg_thr) | ((dist <= thr) & (grad >= 15.0))
+        ext_bg = _floodfill_exterior_bg(bg_cand)
+        fg_mask = _remove_tiny_speckles(~ext_bg, min_area=3)
+        return fg_mask, bg_rgb, thr, False, False
+
+    # Global contrast mode (or gradient background plane removal)
     pastel_dist_thr = max(40.0, 40.0 * threshold_scale)
     fg_mask = (dist > thr) | ((dist > pastel_dist_thr) & (grad < 3.5))
     return fg_mask, bg_rgb, thr, False, is_grad
@@ -290,20 +351,31 @@ def _run_vtracer_pass(
     threshold_scale: float,
     sharp: bool = False,
     group_id: str | None = None,
+    bg_mode: str = "floodfill",
+    bg_threshold: float = 8.0,
 ) -> tuple[str, np.ndarray, float, bool, bool, np.ndarray]:
     """Execute one vtracer pass at the chosen supersample scale and threshold multiplier."""
     import vtracer
 
-    resample = Image.Resampling.NEAREST if sharp else Image.Resampling.BICUBIC
+    resample = Image.Resampling.NEAREST if sharp else Image.Resampling.LANCZOS
     if scale > 1:
         work_img = crop_rgba.resize((crop_rgba.width * scale, crop_rgba.height * scale), resample)
     else:
         work_img = crop_rgba
-    fg_mask, bg_rgb, thr, is_trans, is_grad = extract_bg_and_mask(work_img, threshold_scale=threshold_scale)
+    fg_mask, bg_rgb, thr, is_trans, is_grad = extract_bg_and_mask(
+        work_img, threshold_scale=threshold_scale, bg_mode=bg_mode, bg_threshold=bg_threshold
+    )
 
+    rgb_work = np.array(work_img.convert("RGB"), dtype=np.float32)
     rgba = np.zeros((work_img.height, work_img.width, 4), dtype=np.uint8)
-    rgba[:, :, :3] = np.array(work_img.convert("RGB"), dtype=np.uint8)
+    rgba[:, :, :3] = rgb_work.astype(np.uint8)
     rgba[:, :, 3] = np.where(fg_mask, 255, 0).astype(np.uint8)
+
+    # Measure stroke width on non-background foreground strokes so enclosed counters do not skew thickness
+    if not is_trans and not is_grad:
+        stroke_mask = fg_mask & (np.linalg.norm(rgb_work - bg_rgb, axis=2) > bg_threshold)
+    else:
+        stroke_mask = fg_mask
 
     cfg = vtracer.Config(
         clustering="color-cluster",
@@ -318,14 +390,14 @@ def _run_vtracer_pass(
     svg_str = vtracer.convert_pixels(rgba.tobytes(), work_img.width, work_img.height, cfg)
     paths = re.findall(r"<path\b[^>]*/>", svg_str)
     if not paths:
-        return "", bg_rgb, thr, is_trans, is_grad, fg_mask
+        return "", bg_rgb, thr, is_trans, is_grad, stroke_mask
     inner = "\n    ".join(paths)
     if scale > 1:
         transform = f"translate({offset_x},{offset_y}) scale({1.0 / scale:.4f})"
     else:
         transform = f"translate({offset_x},{offset_y})"
     id_attr = f' id="{html.escape(group_id, quote=True)}"' if group_id else ""
-    return f'<g{id_attr} transform="{transform}">\n    {inner}\n  </g>', bg_rgb, thr, is_trans, is_grad, fg_mask
+    return f'<g{id_attr} transform="{transform}">\n    {inner}\n  </g>', bg_rgb, thr, is_trans, is_grad, stroke_mask
 
 
 def _fidelity_score(metrics: dict[str, float | bool]) -> float:
@@ -342,10 +414,13 @@ def trace_vtracer(
     diff_out: str | None = None,
     sharp: bool = False,
     group_id: str | None = None,
+    bg_mode: str = "floodfill",
+    bg_threshold: float = 8.0,
+    upscale: int | None = None,
 ) -> str:
     """Trace a foreground region with adaptive/gradient removal, auto-supersampling, and fidelity verification."""
     crop_rgba = crop.convert("RGBA")
-    scale = choose_supersample_scale(crop_rgba.width, crop_rgba.height)
+    scale = max(1, int(upscale)) if upscale is not None else choose_supersample_scale(crop_rgba.width, crop_rgba.height)
 
     best_svg, best_bg, best_thr, best_trans, best_grad, best_mask = _run_vtracer_pass(
         crop_rgba,
@@ -356,6 +431,8 @@ def trace_vtracer(
         threshold_scale=1.0,
         sharp=sharp,
         group_id=group_id,
+        bg_mode=bg_mode,
+        bg_threshold=bg_threshold,
     )
     best_metrics = verify_trace_fidelity(
         crop_rgba, best_svg, offset_x, offset_y, best_bg, best_thr, best_trans, best_grad
@@ -379,6 +456,8 @@ def trace_vtracer(
                 threshold_scale=retry_scale,
                 sharp=sharp,
                 group_id=group_id,
+                bg_mode=bg_mode,
+                bg_threshold=bg_threshold,
             )
             cand_metrics = verify_trace_fidelity(
                 crop_rgba, cand_svg, offset_x, offset_y, cand_bg, cand_thr, cand_trans, cand_grad
@@ -450,19 +529,33 @@ def trace_region(
     diff_out: str | None = None,
     sharp: bool = False,
     group_id: str | None = None,
+    bg_mode: str = "floodfill",
+    bg_threshold: float = 8.0,
+    upscale: int | None = None,
 ) -> str:
     """Extract vector paths from the cropped image region."""
     Image.MAX_IMAGE_PIXELS = None
     img = Image.open(image_path).convert("RGBA")
     crop = img.crop((x, y, x + w, y + h))
     if mode == "vtracer":
-        return trace_vtracer(crop, x, y, max_colors, diff_out=diff_out, sharp=sharp, group_id=group_id)
+        return trace_vtracer(
+            crop,
+            x,
+            y,
+            max_colors,
+            diff_out=diff_out,
+            sharp=sharp,
+            group_id=group_id,
+            bg_mode=bg_mode,
+            bg_threshold=bg_threshold,
+            upscale=upscale,
+        )
     arr = np.array(crop.convert("RGB"), dtype=np.float32)
     mask = build_mask(arr, mode)
     eff_tol = min(tolerance, 0.15) if sharp else tolerance
     eff_smooth = False if sharp else smooth
     svg_path = trace_contours_to_svg(mask, x, y, fill, eff_tol, eff_smooth)
-    _fg_mask, bg_rgb, thr, is_trans, is_grad = extract_bg_and_mask(crop)
+    _fg_mask, bg_rgb, thr, is_trans, is_grad = extract_bg_and_mask(crop, bg_mode=bg_mode, bg_threshold=bg_threshold)
     metrics = verify_trace_fidelity(crop, svg_path, x, y, bg_rgb, thr, is_trans, is_grad, diff_out=diff_out)
     if metrics is not None:
         status = "PASS" if metrics["passed"] else "FAIL"
@@ -510,6 +603,24 @@ def main() -> None:
         action="store_true",
         help="Use sharp 90-degree polygon tracing and low speckle filtering (ideal for colored/branded QR codes)",
     )
+    parser.add_argument(
+        "--bg-mode",
+        choices=["floodfill", "global"],
+        default="floodfill",
+        help="Background removal strategy for flat backgrounds (default: floodfill)",
+    )
+    parser.add_argument(
+        "--bg-threshold",
+        type=float,
+        default=8.0,
+        help="RGB Euclidean distance threshold for border flood-fill background removal (default: 8.0)",
+    )
+    parser.add_argument(
+        "--upscale",
+        type=int,
+        default=None,
+        help="Optional explicit supersampling factor (e.g. 2 or 4) overriding automatic scale selection",
+    )
     parser.add_argument("--id", dest="group_id", default=None, help="Optional semantic id attribute for outer <g>")
     parser.add_argument("-o", "--out", default=None, help="Write SVG fragment to file and print compact summary")
     parser.add_argument("--diff-out", default=None, help="Optional path to save 3-panel visual diff PNG")
@@ -529,6 +640,9 @@ def main() -> None:
         diff_out=args.diff_out,
         sharp=args.sharp,
         group_id=args.group_id,
+        bg_mode=args.bg_mode,
+        bg_threshold=args.bg_threshold,
+        upscale=args.upscale,
     )
     if args.out:
         path_count, byte_count = write_fragment_file(args.out, svg_fragment)

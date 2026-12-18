@@ -34,10 +34,10 @@ AI image generators—and exported graphics where the original `.ai` / `.psd` so
 | Pitfall Without `raster-to-print` | How `raster-to-print` Prevents It |
 | :--- | :--- |
 | **Missing fonts break layouts, or auto-trace turns copy into blobs** | Uses a Trace-First strategy (headlines & crisp text `>= 2.8 px` are traced directly to keep exact glyphs); micro-text falls back to multi-script CJK / `--font-dir` brand fonts and is **100% outlined** (zero remaining `<text>`) |
-| **Brand logos distort or leave white hairline seams between colors** | Automatic flat/gradient background removal + `2×`/`4×` supersampling + `vtracer` stacked splines, verified automatically with `resvg-py` fidelity metrics |
+| **Brand logos distort, punch out white highlights, or leave seams** | Border flood-fill and gradient background removal (preserving interior white highlights and pale cream edges) + `2×`/`4×` supersampling + `vtracer` stacked splines, verified with `resvg-py` fidelity metrics |
 | **QR code corners round off, brand logos get lost, or codes fail to scan** | Traces plain and branded/logo QR codes as **sharp 90° polygons** (`--sharp`, preserving center logos and colors) and verifies exact source-vs-preview payload parity via `zxing-cpp` (OpenCV fallback) |
-| **White trim edges from missing bleed, wrong physical dimensions** | Writes 300 DPI physical `mm` dimensions, extends full bleed on all 4 sides (default `3 mm`), and adds corner crop marks on a dedicated layer |
-| **RGB rejections or fuzzy 4-color rich black on small black text** | Exports `DeviceCMYK` **PDF/X-1a** (Asia `JapanColor`, EU `FOGRA39`, NA `GRACoL`), normalizes black text & QR codes to single-channel **100% K pure black**, and runs `pikepdf` preflight |
+| **White trim edges from missing bleed, wrong dimensions, or missing die-cut** | Writes physical `mm` dimensions (with `--fit contain|cover`, viewing-distance DPI, and `> 5080 mm` auto-scaling), extends full bleed (`3 mm` default), adds corner crop marks, and generates optional smooth vector `--die-cut-mm` contours for stickers/standees |
+| **RGB rejections, lossy PDF re-compression, or 4-color rich black text** | Exports lossless `FlateEncode` `DeviceCMYK` **PDF/X-1a** (Asia `JapanColor`, EU `FOGRA39`, NA `GRACoL`, plus Ghostscript `default_cmyk.icc` fallback), normalizes black text & QR codes to **100% K pure black**, and runs `pikepdf` preflight |
 | **Unnoticed ghosted text or ruined photographic prints** | Checks traced-vs-text overlaps before outlining, runs a two-tier visual diff heatmap gate, routes full photos/paintings/3D renders to **Direct Raster Prepress** (no vector distortion), and never auto-traces local photos |
 
 On both **Linux** and **macOS**, one command produces two print-grade deliverables:
@@ -114,7 +114,7 @@ agy plugin install https://github.com/sylphlin/raster-to-print
 | AI-generated event posters, flyers, infographics, one-pagers, tall roll-up banners (e.g., `2:5`) | ✅ Best | Full Trace-First vectorization, bleed/crop marks, and CMYK PDF/X-1a export |
 | High-resolution exports missing `.ai` / `.psd` source files | ✅ Supported | Rebuilds editable layered SVG and press-ready PDF |
 | Mixed layouts with local portraits or product photos | ✅ Hybrid | Keeps photo regions as untouched high-resolution embedded raster layers beneath pure-vector logos, text, and QR codes |
-| Pure photorealistic photos, watercolor/oil/grainy illustrations, photorealistic 3D renders | ✅ Direct Raster | Skips vectorization and exports press-ready **CMYK PDF/X-1a** (with `3 mm` mirror-edge bleed, `100% K` crop marks, optional 300 DPI CMYK TIFF, and 300/150 DPI max size check) |
+| Pure photos, soft-shaded 2.5D illustrations, watercolor/oil/grainy art, 3D renders | ✅ Direct Raster | Skips vectorization and exports lossless **CMYK PDF/X-1a** (smart solid/mirror bleed, `--fit contain|cover`, viewing-distance DPI, optional vector `--die-cut-mm` sticker contour, `> 5080 mm` auto-scale, and optional CMYK TIFF) |
 | Low-resolution or chat-compressed thumbnails | ❌ Blocked | Stops and prompts for `@file` or the local path to the high-resolution original |
 
 *(Note: Ultra-thin micro-copy `stroke < 2.8 px` or blurred source text falls back to font outlining. If your layout uses rare commercial fonts, pass a custom font directory via `--font-dir` or fine-tune the delivered SVG in Illustrator.)*
@@ -207,13 +207,13 @@ raster-to-print/
 │   └── raster-to-print/
 │       ├── SKILL.md             # Agent Skill specification
 │       └── scripts/
-│           ├── inspect_image.py         # Resolution check, zxing-cpp/OpenCV QR decode, parity gate & 2D tiling
-│           ├── trace_region.py          # Trace-first gradient removal, VTracer --out/--id/--sharp & fidelity gate
+│           ├── inspect_image.py         # Resolution/surface triage, viewing-distance DPI, QR decode/parity & 2D tiling
+│           ├── trace_region.py          # Flood-fill/gradient removal, VTracer --out/--id/--sharp/--upscale & fidelity gate
 │           ├── assemble_svg.py          # Zero-token local SVG fragment assembler (data-include / INCLUDE)
 │           ├── outline_svg_text.py      # Micro-text fallback engine (--font-dir, 4 weights, textLength, -o)
-│           ├── finalize_svg.py          # One-pass auto-assemble, overlap, outline, bleed, visual diff & QR parity
-│           └── export_cmyk_pdf.py       # CMYK PDF/X-1a (SVG & Direct Raster Prepress), CMYK TIFF & preflight
+│           ├── finalize_svg.py          # Auto-assemble, overlap, outline, bleed, visual diff, 300% zoom & QR parity
+│           └── export_cmyk_pdf.py       # Lossless CMYK PDF/X-1a (SVG & Direct Raster, fit, scale, die-cut) & preflight
 ├── tests/
-│   └── test_raster_to_print.py  # Offline unit tests for tiling, logo fidelity, assembly, QR parity, CJK & PDF
+│   └── test_raster_to_print.py  # Offline unit tests for tiling, flood-fill, assembly, QR parity, die-cut, CJK & PDF
 └── README*.md
 ```

@@ -34,10 +34,10 @@ AI 生圖工具（或遺失 `.ai` / `.psd` 原始設計檔時）手邊往往只�
 | 直接送印／一般描圖的潛在問題 | `raster-to-print` 如何克服 |
 | :--- | :--- |
 | **印廠缺字體跑版、或描圖後小字糊成色塊** | 採 Trace-First 策略（清晰標題與 `>= 2.8 px` 文字直接描繪保留原字形）；極細小字退回多語系 CJK／`--font-dir` 品牌字體並 **100% 轉為向量外框**（零殘留 `<text>`） |
-| **品牌 Logo 比例走樣、相鄰色塊露白縫** | 自動去背（純色／漸層）＋`2×/4×` 超取樣＋`vtracer` 堆疊樣條曲線，並以 `resvg-py` 自動驗證還原保真度 |
+| **品牌 Logo 變形、內部白眼高光被挖空或色塊露白縫** | 邊界 Flood-Fill 與漸層去背（完整保留內部純白高光與淺奶油色外緣）＋`2×/4×` 超取樣＋`vtracer` 堆疊樣條曲線，並以 `resvg-py` 自動驗證保真度 |
 | **QR Code 邊緣圓滑化、遺失中心品牌 Logo 或印出來掃不到** | 支援一般與品牌 Logo QR Code 以 **90° 銳利直角多邊形**描繪（`--sharp`，保留中心 Logo 與品牌色彩），並透過 `zxing-cpp`（OpenCV 備援）自動比對原圖與成品的解碼內容一致性 |
-| **沒留出血裁出白邊、缺實體尺寸與裁切線** | 自動寫入 300 DPI 實體 `mm` 尺寸、延伸四周滿版出血（預設 `3 mm`）並加上獨立圖層四角裁切線 |
-| **RGB 檔案被退件、黑字轉成四色黑套印發虛** | 匯出 `DeviceCMYK` **PDF/X-1a**（支援亞洲 `JapanColor`／歐洲 `FOGRA39`／北美 `GRACoL`），黑字與 QR 自動正規化為單色 **純黑 `100% K`**，並通過 `pikepdf` 印前體檢 |
+| **沒留出血裁出白邊、大圖比例失真或缺少貼紙刀模線** | 寫入實體 `mm` 尺寸（支援 `--fit contain|cover`、視距 DPI、超 `5080 mm` 自動縮比例）、延伸滿版出血（預設 `3 mm`）、四角裁切線與選配純向量 `--die-cut-mm` 刀模線 |
+| **RGB 被退件、PDF 點陣遭有損壓縮、或黑字變四色黑** | 匯出無損 `FlateEncode` `DeviceCMYK` **PDF/X-1a**（亞洲 `JapanColor`／歐洲 `FOGRA39`／北美 `GRACoL`，並含 Ghostscript `default_cmyk.icc` 備援），黑字與 QR 正規化為 **純黑 `100% K`** 並通過 `pikepdf` 體檢 |
 | **描圖重影難察覺、寫實照片硬轉毀圖** | 轉外框前自動檢查重疊、定稿執行雙層視覺差異熱圖把關；純照片／水彩油畫／3D 自動改走**高解析點陣直印**不強行向量化，局部照片絕不自動描圖 |
 
 在 **Linux** 與 **macOS** 上，一行指令即可產出兩份印刷級交付檔：
@@ -114,7 +114,7 @@ agy plugin install https://github.com/sylphlin/raster-to-print
 | AI 活動海報、宣傳 DM、資訊圖表、One-Pager、大型易拉展（如 `2:5`） | ✅ 最適合 | 完整執行 Trace-First 向量化、滿版出血與 CMYK PDF/X-1a 匯出 |
 | 遺失 `.ai` / `.psd` 原檔的高解析成品圖 | ✅ 支援 | 重建可編輯分層 SVG 與印刷用 PDF |
 | 含局部人像／商品實拍圖的混合版面 | ✅ 混合印前 | 照片區保留原畫質高解析點陣底層絕不自動描圖，僅將頂層 Logo、文字與 QR 轉為純向量 |
-| 純寫實攝影、水彩／油畫／顆粒筆觸插畫、寫實 3D 渲染 | ✅ 點陣直印 | 不強行向量化，自動改走 `export_cmyk_pdf.py` 產出含 `3 mm` 鏡像出血與 `100% K` 裁切線的 **CMYK PDF/X-1a**（可選 300 DPI CMYK TIFF，並回報 300/150 DPI 建議最大尺寸） |
+| 純寫實攝影、柔邊 2.5D 插畫、水彩／油畫／顆粒筆觸、3D 渲染 | ✅ 點陣直印 | 不強行向量化，由 `export_cmyk_pdf.py` 產出無損 **CMYK PDF/X-1a**（智慧純色／鏡像出血、`--fit contain|cover`、視距 DPI、選配 `--die-cut-mm` 向量刀模線、超 `5080 mm` 自動縮比例與可選 CMYK TIFF） |
 | 低解析度或經聊天框壓縮的縮圖 | ❌ 主動阻擋 | 停下並提示改以 `@檔案` 或本機高解析原圖路徑重新輸入 |
 
 *(附註：極細小字 `stroke < 2.8 px` 或原圖模糊字會自動退回字體轉外框；若內文含罕見商用字體，可透過 `--font-dir` 指定品牌字體夾，或以產出的 SVG 進 Illustrator 微調。)*
@@ -207,13 +207,13 @@ raster-to-print/
 │   └── raster-to-print/
 │       ├── SKILL.md             # Agent Skill 規範檔
 │       └── scripts/
-│           ├── inspect_image.py         # 解析度檢查、zxing-cpp/OpenCV 多策略 QR 解碼、一致性比對與 2D 切片
-│           ├── trace_region.py          # Trace-First 漸層去背、VTracer --out/--id/--sharp 與保真度驗證
+│           ├── inspect_image.py         # 解析度與漸層體檢、視距 DPI 試算、QR 解碼與一致比對、2D 切片
+│           ├── trace_region.py          # Flood-Fill/漸層去背、VTracer --out/--id/--sharp/--upscale 與保真度驗證
 │           ├── assemble_svg.py          # 本機零 token SVG 片段組裝工具 (data-include / INCLUDE)
 │           ├── outline_svg_text.py      # 極小字備援轉外框引擎 (--font-dir、4 段字重、textLength、-o)
-│           ├── finalize_svg.py          # 一站式自動組裝、碰撞檢查、轉外框、出血、視覺比對與 QR 一致性把關
-│           └── export_cmyk_pdf.py       # CMYK PDF/X-1a（SVG 與點陣直印）、CMYK TIFF 與 Preflight 檢查
+│           ├── finalize_svg.py          # 自動組裝、碰撞檢查、轉外框、出血、視覺比對、300% 放大與 QR 一致性
+│           └── export_cmyk_pdf.py       # 無損 CMYK PDF/X-1a（SVG 與點陣直印、fit、縮比例、刀模線）與體檢
 ├── tests/
-│   └── test_raster_to_print.py  # 切片、Logo 保真度、片段組裝、QR 一致性、CJK 字體與 CMYK PDF 單元測試
+│   └── test_raster_to_print.py  # 切片、Flood-Fill、組裝、QR 一致性、刀模線、CJK 字體與 CMYK PDF 測試
 └── README*.md
 ```

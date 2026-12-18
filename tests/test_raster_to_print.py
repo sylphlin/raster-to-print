@@ -862,5 +862,188 @@ class TestQRDetectionAndParityGate(unittest.TestCase):
             self.assertTrue(os.path.isfile(os.path.join(tmp, "missing_qr_preview.png")))
 
 
+class TestV2LocalPrepressUpgrades(unittest.TestCase):
+    """Verify v2.0a upgrades: flood-fill bg, lossless GS/ICC fallback, fit/scale/die-cut, triage, and zoom."""
+
+    def test_floodfill_preserves_pale_cream_edge_interior_white_and_upscale(self) -> None:
+        # Build a 240x240 white-bg mascot with pale cream outer body (#faf5ea, dist ~22 < 32),
+        # dark outline, and pure-white interior eye (#ffffff)
+        w, h = 240, 240
+        img = Image.new("RGBA", (w, h), (255, 255, 255, 255))
+        draw = ImageDraw.Draw(img)
+        draw.ellipse((40, 40, 200, 200), fill=(250, 245, 234, 255))
+        draw.ellipse((80, 80, 160, 160), fill=(35, 35, 45, 255))
+        draw.ellipse((100, 100, 140, 140), fill=(255, 255, 255, 255))
+
+        fg_mask, _bg_rgb, _thr, is_trans, is_grad = trace_region.extract_bg_and_mask(
+            img, bg_mode="floodfill", bg_threshold=8.0
+        )
+        self.assertFalse(is_trans)
+        self.assertFalse(is_grad)
+        # Exterior white corners must be background
+        self.assertFalse(bool(fg_mask[5, 5]))
+        # Pale cream outer body (x=60, y=120) must be preserved
+        self.assertTrue(bool(fg_mask[120, 60]))
+        # Interior pure-white highlight/eye (x=120, y=120) must NOT be punched out
+        self.assertTrue(bool(fg_mask[120, 120]))
+
+        # Explicit --upscale 2 wraps paths in scale(0.5000)
+        traced = trace_region.trace_vtracer(img, offset_x=10, offset_y=20, max_colors=6, upscale=2)
+        self.assertIn('transform="translate(10,20) scale(0.5000)"', traced)
+
+    def test_export_cmyk_pdf_gs_fallback_lossless_flags_and_pdfx_docinfo(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_gs_icc = os.path.join(tmp, "default_cmyk.icc")
+            with open(fake_gs_icc, "wb") as f:
+                f.write(b"\x00" * 128)
+
+            found = export_cmyk_pdf.find_icc_profile(None, "asia", search_dirs=[], gs_icc_globs=[fake_gs_icc])
+            self.assertEqual(found, fake_gs_icc)
+
+            cmd = export_cmyk_pdf.build_gs_command("/usr/bin/gs", fake_gs_icc, "/tmp/in.pdf", "/tmp/out.pdf")
+            self.assertIn("-dAutoFilterColorImages=false", cmd)
+            self.assertIn("-dColorImageFilter=/FlateEncode", cmd)
+            self.assertIn("-dDownsampleColorImages=false", cmd)
+            self.assertIn("-dSAFER", cmd)
+
+            # Verify finalize_cmyk_pdf writes PDF/X-1a DocInfo alongside OutputIntents
+            pdf_path = os.path.join(tmp, "docinfo.pdf")
+            pdf = pikepdf.Pdf.new()
+            page = pdf.add_blank_page(page_size=(300, 400))
+            page.Contents = pdf.make_stream(b"0 0 0 1 k 10 10 50 50 re f\n")
+            pdf.save(pdf_path, min_version="1.3", object_stream_mode=pikepdf.ObjectStreamMode.disable)
+            export_cmyk_pdf.finalize_cmyk_pdf(pdf_path, 105.83, 141.11, 3.0, True, icc_path=fake_gs_icc)
+            export_cmyk_pdf.preflight_check(pdf_path)
+            with pikepdf.open(pdf_path) as verified:
+                self.assertEqual(str(verified.docinfo["/GTS_PDFXVersion"]), "PDF/X-1:2001")
+                self.assertEqual(str(verified.docinfo["/GTS_PDFXConformance"]), "PDF/X-1a:2001")
+                self.assertEqual(str(verified.docinfo["/Trapped"]), "/False")
+
+    def test_aspect_ratio_fit_auto_scale_and_diecut_bezier(self) -> None:
+        # 1. Aspect-ratio guard: 1:1 square into A4 (210x297 mm) without stretching
+        sq = Image.new("RGB", (200, 200), (255, 255, 255))
+        draw = ImageDraw.Draw(sq)
+        draw.ellipse((40, 40, 160, 160), fill=(26, 115, 232))
+
+        contained = export_cmyk_pdf.fit_raster_to_aspect(sq, 210.0, 297.0, fit_mode="contain")
+        self.assertAlmostEqual(contained.width / contained.height, 210.0 / 297.0, places=2)
+        self.assertEqual(contained.width, 200)
+        self.assertGreater(contained.height, 270)
+
+        covered = export_cmyk_pdf.fit_raster_to_aspect(sq, 210.0, 297.0, fit_mode="cover")
+        self.assertAlmostEqual(covered.width / covered.height, 210.0 / 297.0, places=2)
+        self.assertEqual(covered.height, 200)
+        self.assertLess(covered.width, 150)
+
+        # 2. PDF 1.3 >5080 mm auto-scaling and filename tagging
+        sf = export_cmyk_pdf.parse_scale_factor("auto", 6000.0, 2000.0)
+        self.assertEqual(sf, 0.5)
+        self.assertLessEqual(6000.0 * sf, export_cmyk_pdf.MAX_PDF13_MM)
+        self.assertEqual(
+            export_cmyk_pdf.resolve_scaled_output_path("/tmp/billboard.pdf", 0.1),
+            "/tmp/billboard_scale1to10.pdf",
+        )
+
+        # 3. Pure-vector smooth die-cut contour in PDF + lightweight linked SVG
+        loops = export_cmyk_pdf.generate_diecut_beziers(
+            sq, trim_w_mm=80.0, trim_h_mm=80.0, die_cut_mm=2.0, eff_dpi=150.0
+        )
+        self.assertEqual(len(loops), 1)
+        self.assertGreaterEqual(len(loops[0][1]), 48)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            rgb_pdf = os.path.join(tmp, "sticker_rgb.pdf")
+            linked_png = os.path.join(tmp, "sticker_bleed.png")
+            linked_svg = os.path.join(tmp, "sticker_bleed.svg")
+            sq.save(linked_png)
+
+            w_mm, h_mm = export_cmyk_pdf.raster_to_rgb_pdf(
+                sq,
+                rgb_pdf,
+                trim_w_mm=80.0,
+                trim_h_mm=80.0,
+                bleed_mm=3.0,
+                crop_marks=True,
+                diecut_loops=loops,
+                scale_factor=1.0,
+            )
+            self.assertAlmostEqual(w_mm, 101.0, places=1)
+            self.assertAlmostEqual(h_mm, 101.0, places=1)
+            with pikepdf.open(rgb_pdf) as doc:
+                raw_stream = doc.pages[0].Contents.read_bytes()
+                self.assertIn(b"0 1 0 0 K 0.25 w", raw_stream)
+                self.assertIn(b" c\n", raw_stream)
+
+            export_cmyk_pdf.emit_linked_bleed_svg(
+                linked_svg, linked_png, 80.0, 80.0, 3.0, crop_marks=True, diecut_loops=loops
+            )
+            with open(linked_svg, encoding="utf-8") as f:
+                svg_text = f.read()
+            self.assertIn('id="layer-diecut"', svg_text)
+            self.assertIn('href="sticker_bleed.png"', svg_text)
+            self.assertNotIn("base64", svg_text)
+
+    def test_inspect_surface_triage_viewing_distance_dpi_and_zoom_compare(self) -> None:
+        # 1. Flat 4-color logo on white vs smooth continuous-gradient art
+        flat_img = Image.new("RGB", (256, 256), (255, 255, 255))
+        draw = ImageDraw.Draw(flat_img)
+        draw.rectangle((30, 30, 120, 120), fill=(26, 115, 232))
+        draw.rectangle((130, 30, 220, 120), fill=(234, 67, 53))
+        draw.rectangle((30, 130, 220, 220), fill=(52, 168, 83))
+        bg_flat, score_flat = inspect_image.analyze_image_surface(flat_img)
+        self.assertEqual(bg_flat, "solid-white")
+        self.assertLess(score_flat, inspect_image.GRADIENT_SOFT_THRESHOLD)
+
+        # Full-bleed continuous RGB gradient (simulates soft-shaded / photo artwork)
+        yy, xx = np.mgrid[0:256, 0:256].astype(np.float32)
+        grad_arr = np.stack(
+            [
+                xx,
+                yy,
+                255.0 - 0.5 * (xx + yy),
+            ],
+            axis=2,
+        )
+        grad_img = Image.fromarray(np.clip(grad_arr, 0, 255).astype(np.uint8), mode="RGB")
+        bg_grad, score_grad = inspect_image.analyze_image_surface(grad_img)
+        self.assertEqual(bg_grad, "full-bleed")
+        self.assertGreaterEqual(score_grad, inspect_image.GRADIENT_SOFT_THRESHOLD)
+
+        # 2. Viewing-distance DPI & pixel budget tiers (none / 2k / 4k / 8k / 8k+local-sr + >5080 mm scale)
+        b_none = inspect_image.compute_print_budget(1024, 1024, target_width_mm=50.0, target_height_mm=50.0)
+        self.assertEqual(b_none["upscale_tier"], "none")
+        self.assertFalse(bool(b_none["aspect_ratio_mismatch"]))
+
+        b_4k = inspect_image.compute_print_budget(1024, 1024, preset="a4")
+        self.assertEqual(b_4k["target_dpi"], 300.0)
+        self.assertEqual(b_4k["upscale_tier"], "4k")
+        self.assertTrue(bool(b_4k["aspect_ratio_mismatch"]))
+
+        b_8k = inspect_image.compute_print_budget(1024, 1024, target_width_mm=600.0, target_height_mm=600.0)
+        self.assertEqual(b_8k["target_dpi"], 250.0)
+        self.assertEqual(b_8k["upscale_tier"], "8k")
+
+        b_billboard = inspect_image.compute_print_budget(2048, 1024, target_width_mm=6000.0, target_height_mm=3000.0)
+        self.assertEqual(b_billboard["target_dpi"], 72.0)
+        self.assertLess(float(b_billboard["pdf_scale_factor"]), 1.0)
+
+        # 3. 300% zoom side-by-side comparison in finalize_svg
+        with tempfile.TemporaryDirectory() as tmp:
+            src_path = os.path.join(tmp, "flat.png")
+            zoom_path = os.path.join(tmp, "zoom.png")
+            flat_img.save(src_path)
+            res = finalize_svg.save_zoom_comparison(
+                source_image_path=src_path,
+                preview_img=flat_img,
+                bleed_vb=(0.0, 0.0, 256.0, 256.0),
+                trim_vb=(0.0, 0.0, 256.0, 256.0),
+                out_path=zoom_path,
+                zoom_box=(64, 64, 80, 80),
+            )
+            self.assertTrue(os.path.isfile(zoom_path))
+            self.assertGreater(float(res["ssim"]), 0.99)
+            self.assertLess(float(res["mae"]), 0.5)
+
+
 if __name__ == "__main__":
     unittest.main()
