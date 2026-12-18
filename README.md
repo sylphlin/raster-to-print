@@ -38,7 +38,7 @@ AI image generators—and exported graphics where the original `.ai` / `.psd` so
 | **QR code corners round off, brand logos get lost, or codes fail to scan** | Traces plain and branded/logo QR codes as **sharp 90° polygons** (`--sharp`, preserving center logos and colors) and verifies exact source-vs-preview payload parity via `zxing-cpp` (OpenCV fallback) |
 | **White trim edges from missing bleed, wrong dimensions, or missing die-cut** | Writes physical `mm` dimensions (with `--fit contain|cover`, viewing-distance DPI, and `> 5080 mm` auto-scaling), extends full bleed (`3 mm` default), adds corner crop marks, and generates optional smooth vector `--die-cut-mm` contours for stickers/standees |
 | **RGB rejections, lossy PDF re-compression, or 4-color rich black text** | Exports lossless `FlateEncode` `DeviceCMYK` **PDF/X-1a** (Asia `JapanColor`, EU `FOGRA39`, NA `GRACoL`, plus Ghostscript `default_cmyk.icc` fallback), normalizes black text & QR codes to **100% K pure black**, and runs `pikepdf` preflight |
-| **Unnoticed ghosted text or ruined photographic prints** | Checks traced-vs-text overlaps before outlining, runs a two-tier visual diff heatmap gate, routes full photos/paintings/3D renders to **Direct Raster Prepress** (no vector distortion), and never auto-traces local photos |
+| **Subtle logo/CIS mutations, mascot eye/line drift, omitted text, or PDF render bugs** | Runs end-to-end `verify_print.py` across SVG and **final Ghostscript TrimBox CMYK PDF proof** (native-res CIS lockups, fine-grid worst-patch SSIM/Edge F1, P95 boundary shift, brand-palette retention, anti-omission clusters, and 200–300% `_audit_sheet.png`) |
 
 On both **Linux** and **macOS**, one command produces two print-grade deliverables:
 1. **`<name>_print_bleed.svg`**: 100% outlined pure-vector print file ready for fine-tuning in Adobe Illustrator.
@@ -172,8 +172,8 @@ flowchart TD
         LAY --> FIN
     end
 
-    subgraph S4["Stage 4: Local SR Upscale (Optional) & CMYK PDF/X-1a (upscale_image.py / export_cmyk_pdf.py)"]
-        CMYK["Local Real-ESRGAN ONNX/ncnn Upscale (if Low-Res) + Ghostscript Lossless PDF/X-1a & Preflight<br/>(Vector SVG or Direct Raster w/ Smart Bleed, Die-Cut, >5080 mm Auto-Scale + TrimBox/BleedBox)"]:::stage4Style
+    subgraph S4["Stage 4: Local SR Upscale, CMYK PDF/X-1a & Press-Proof Audit (upscale_image.py / export_cmyk_pdf.py / verify_print.py)"]
+        CMYK["Local Real-ESRGAN ONNX/ncnn Upscale (if Low-Res) + Lossless PDF/X-1a + Final TrimBox Press-Proof Audit<br/>(Smart Bleed, Die-Cut, >5080 mm Auto-Scale + CIS/Mascot Edge/Shift/Omission Audit Sheet)"]:::stage4Style
     end
 
     subgraph Deliverables["Final Print Deliverables"]
@@ -211,10 +211,11 @@ raster-to-print/
 │           ├── trace_region.py          # Flood-fill/gradient removal, VTracer --out/--id/--sharp/--upscale & fidelity gate
 │           ├── assemble_svg.py          # Zero-token local SVG fragment assembler (data-include / INCLUDE)
 │           ├── outline_svg_text.py      # Micro-text fallback engine (--font-dir, 4 weights, textLength, -o)
-│           ├── finalize_svg.py          # Auto-assemble, overlap, outline, bleed, visual diff, 300% zoom & QR parity
+│           ├── finalize_svg.py          # Auto-assemble, overlap, outline, bleed, visual diff, audit sheet & QR parity
 │           ├── upscale_image.py         # Local zero-API super-resolution (ncnn/ONNX Real-ESRGAN, tiled, QR guardrail)
-│           └── export_cmyk_pdf.py       # Lossless CMYK PDF/X-1a (SVG & Direct Raster, fit, scale, die-cut) & preflight
+│           ├── verify_print.py          # End-to-end CIS/mascot/PDF TrimBox verifier (Edge F1, P95 shift, omissions, audit sheet)
+│           └── export_cmyk_pdf.py       # Lossless CMYK PDF/X-1a (SVG & Direct Raster, fit, scale, die-cut, PDF proof)
 ├── tests/
-│   └── test_raster_to_print.py  # Offline unit tests for tiling, flood-fill, assembly, QR parity, SR, die-cut & PDF
+│   └── test_raster_to_print.py  # Offline unit tests for tiling, flood-fill, assembly, QR, SR, die-cut, verify & PDF
 └── README*.md
 ```

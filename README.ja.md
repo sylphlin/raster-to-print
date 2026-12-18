@@ -38,7 +38,7 @@
 | **QR コードの角が丸まる・中央ブランドロゴが消える・印刷後に読み取れない** | 通常・ロゴ入り QR コードともに **90° シャープな矩形ポリゴン**でトレース（`--sharp` で中央ロゴと色味を保持）し、`zxing-cpp`（OpenCV フォールバック）で元画像との完全一致を自動検証 |
 | **塗り足し不足・大判比率崩れ・ステッカー用カットライン欠落** | 物理 `mm` 寸法（`--fit contain|cover`、視距離 DPI、`5080 mm` 超の自動縮尺に対応）、塗り足し（既定 `3 mm`）、コーナートンボ、任意の純ベクター `--die-cut-mm` カットラインを自動付与 |
 | **RGB 差し戻し・PDF 画像劣化・黒文字の 4 色掛け合わせ滲み** | 可逆 `FlateEncode` の `DeviceCMYK` **PDF/X-1a**（アジア `JapanColor`／欧州 `FOGRA39`／北米 `GRACoL`、Ghostscript `default_cmyk.icc` 備援）を出力し、黒文字・QR を **純黒 `100% K`** へ正規化して `pikepdf` プリフライトを実施 |
-| **二重描画・ズレの見落とし、全面写真を無理にベクター化して破綻** | アウトライン前にトレース領域と文字の重なりを検出し、2 段階の視覚差分ヒートマップで検証。全面写真・絵画・3D は**ダイレクトラスタープリプレス**へ自動切替し、部分写真には絶対に自動トレースを実行しません |
+| **CIS ロゴの微細な崩れ・マスコットの目や線のズレ・文字欠落・PDF 変換破綻** | `verify_print.py` が SVG と**最終 CMYK PDF の TrimBox 実レンダリング**を原画照合（原解像度 CIS 検証、細グリッド最悪パッチ SSIM/Edge F1、P95 境界ズレ、ブランド色保持、欠落検出、200–300% `_audit_sheet.png`） |
 
 **Linux** と **macOS** の両環境で、1 コマンドから 2 種類の入稿グレード成果物を生成します。
 1. **`<name>_print_bleed.svg`**：Adobe Illustrator で微調整できる 100% アウトライン済み純ベクター SVG。
@@ -172,8 +172,8 @@ flowchart TD
         LAY --> FIN
     end
 
-    subgraph S4["Stage 4: ローカル超解像（必要時）・CMYK PDF/X-1a (upscale_image.py / export_cmyk_pdf.py)"]
-        CMYK["ローカル Real-ESRGAN ONNX/ncnn 超解像 + Ghostscript 可逆 PDF/X-1a・プリフライト<br/>(ベクター SVG・ラスター直出力：塗り足し・カットライン・5080 mm 超自動縮尺対応)"]:::stage4Style
+    subgraph S4["Stage 4: ローカル超解像・CMYK PDF/X-1a・最終校正検証 (upscale_image.py / export_cmyk_pdf.py / verify_print.py)"]
+        CMYK["ローカル Real-ESRGAN ONNX/ncnn 超解像 + 可逆 PDF/X-1a + TrimBox 実レンダリング検証<br/>(塗り足し・カットライン・5080 mm 超自動縮尺 + CIS/マスコット輪郭ズレ監査シート)"]:::stage4Style
     end
 
     subgraph Deliverables["最終印刷成果物"]
@@ -211,10 +211,11 @@ raster-to-print/
 │           ├── trace_region.py          # Flood-Fill/グラデ除去・VTracer --out/--id/--sharp/--upscale・忠実度検証
 │           ├── assemble_svg.py          # ローカル零トークン SVG 断片アセンブラ (data-include / INCLUDE)
 │           ├── outline_svg_text.py      # 極小文字フォールバック変換 (--font-dir、4 ウェイト、textLength、-o)
-│           ├── finalize_svg.py          # 自動結合・衝突検査・アウトライン・塗り足し・視覚差分・300% 拡大・QR 検証
+│           ├── finalize_svg.py          # 自動結合・衝突検査・アウトライン・塗り足し・視覚差分・監査シート・QR 検証
 │           ├── upscale_image.py         # ローカル API 不要超解像 (ncnn/ONNX Real-ESRGAN・シームレス分割・QR ガード)
-│           └── export_cmyk_pdf.py       # 可逆 CMYK PDF/X-1a (SVG・ラスター直出力、fit・縮尺・カットライン) と検査
+│           ├── verify_print.py          # 端対端 CIS/マスコット/PDF TrimBox 検証 (Edge F1・P95 ズレ・欠落検出・監査シート)
+│           └── export_cmyk_pdf.py       # 可逆 CMYK PDF/X-1a (SVG・ラスター直出力、fit・縮尺・カットライン・PDF 校正)
 ├── tests/
-│   └── test_raster_to_print.py  # タイル分割・Flood-Fill・結合・QR 一致・ローカル超解像・カットライン・PDF テスト
+│   └── test_raster_to_print.py  # タイル分割・Flood-Fill・結合・QR・超解像・カットライン・端対端検証テスト
 └── README*.md
 ```

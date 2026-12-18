@@ -987,6 +987,32 @@ def main() -> None:
     parser.add_argument(
         "--cmyk-tiff", default=None, help="Optional secondary 300 DPI CMYK TIFF output path (raster mode)"
     )
+    parser.add_argument(
+        "--source-image",
+        default=None,
+        help="Optional original source raster image to verify the final CMYK PDF TrimBox proof end-to-end",
+    )
+    parser.add_argument(
+        "--protect-manifest",
+        default=None,
+        help="Optional JSON manifest of protected CIS/Logo regions for final CMYK PDF verification",
+    )
+    parser.add_argument(
+        "--protect-region",
+        action="append",
+        default=[],
+        help="Explicit protected CIS/Logo box as x,y,w,h[:label] (repeatable)",
+    )
+    parser.add_argument(
+        "--audit-out",
+        default=None,
+        help="Optional output path for final CMYK PDF visual audit contact sheet PNG",
+    )
+    parser.add_argument(
+        "--strict",
+        action="store_true",
+        help="Exit with code 2 if final CMYK PDF visual verification fails (default: warn for agent fix loop)",
+    )
     args = parser.parse_args()
 
     is_raster = args.input_file.lower().endswith(RASTER_EXTENSIONS)
@@ -1093,6 +1119,24 @@ def main() -> None:
         )
         preflight_check(final_output)
         print(f"Exported CMYK PDF/X-1a: {final_output} (ICC: {os.path.basename(icc)})")
+
+        if args.source_image:
+            import verify_print
+
+            audit_path = args.audit_out or (os.path.splitext(final_output)[0] + "_audit_sheet.png")
+            vp_res = verify_print.verify_print_deliverable(
+                source_path=args.source_image,
+                deliverable_path=final_output,
+                profile="cmyk-pdf",
+                protect_manifest=args.protect_manifest,
+                protect_regions=args.protect_region,
+                ignore_diecut=bool(args.die_cut_mm and args.die_cut_mm > 0),
+                audit_out=audit_path,
+            )
+            for line in verify_print.format_verification_report(vp_res):
+                print(line)
+            if args.strict and not vp_res["passed"]:
+                sys.exit(2)
 
 
 if __name__ == "__main__":

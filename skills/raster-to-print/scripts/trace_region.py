@@ -623,6 +623,11 @@ def main() -> None:
     )
     parser.add_argument("--id", dest="group_id", default=None, help="Optional semantic id attribute for outer <g>")
     parser.add_argument("-o", "--out", default=None, help="Write SVG fragment to file and print compact summary")
+    parser.add_argument(
+        "--protect-manifest",
+        default=None,
+        help="Optional JSON manifest path to record this traced CIS/Logo bounding box for verify_print.py",
+    )
     parser.add_argument("--diff-out", default=None, help="Optional path to save 3-panel visual diff PNG")
     args = parser.parse_args()
 
@@ -644,6 +649,16 @@ def main() -> None:
         bg_threshold=args.bg_threshold,
         upscale=args.upscale,
     )
+    if args.protect_manifest:
+        script_dir = os.path.dirname(os.path.abspath(__file__))
+        if script_dir not in sys.path:
+            sys.path.insert(0, script_dir)
+        import verify_print
+
+        reg_id = args.group_id or f"traced_{args.x}_{args.y}"
+        verify_print.register_protected_region(
+            args.protect_manifest, reg_id, (args.x, args.y, args.w, args.h), mode=args.mode
+        )
     if args.out:
         path_count, byte_count = write_fragment_file(args.out, svg_fragment)
         print(

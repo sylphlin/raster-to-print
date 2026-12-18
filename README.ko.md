@@ -38,7 +38,7 @@
 | **QR 코드 모서리가 둥글어지거나 중앙 브랜드 로고가 손실되어 스캔 불가** | 일반·브랜드 로고 QR 코드 모두 **90° 직각 폴리곤**(`--sharp`, 중앙 로고 및 색상 보존)으로 트레이싱하고 `zxing-cpp`(OpenCV 폴백)로 원본 대비 페이로드 일치 여부를 자동 검증 |
 | **도련 부족·대형 비율 왜곡·스티커 칼선 누락** | 물리 `mm` 규격(`--fit contain|cover`, 시청 거리 DPI, `5080 mm` 초과 자동 축척 지원), 사방 도련(기본 `3 mm`), 코너 재단선 및 선택형 순수 벡터 `--die-cut-mm` 칼선 자동 생성 |
 | **RGB 반려·PDF 래스터 손실 압축·검은 글자 4도 번짐** | 무손실 `FlateEncode` `DeviceCMYK` **PDF/X-1a**(아시아 `JapanColor`／유럽 `FOGRA39`／북미 `GRACoL`, Ghostscript `default_cmyk.icc` 폴백) 출력, 검은 텍스트·QR을 **순흑 `100% K`**로 정규화 및 `pikepdf` 프리플라이트 |
-| **이중 겹침·위치 틀어짐 누락, 실사 사진 강제 벡터화로 품질 저하** | 아웃라인 전 트레이싱-텍스트 겹침 검사 및 2단계 시각 차이 히트맵 검증 수행. 전체 실사 사진·회화·3D는 **다이렉트 래스터 프리프레스**로 자동 전환하고 부분 사진은 절대 자동 트레이싱하지 않음 |
+| **브랜드 CIS 미세 변형·마스코트 눈/선 왜곡·텍스트 누락·PDF 렌더링 오류** | `verify_print.py`로 SVG와 **최종 CMYK PDF TrimBox 실측 렌더링**을 원본 대조(원본 해상도 CIS 검증, 세밀 격자 최악 패치 SSIM/Edge F1, P95 경계 이동, 브랜드 색 보존, 누락 탐지, 200–300% `_audit_sheet.png`) |
 
 **Linux**와 **macOS** 모두에서 한 줄 명령으로 두 가지 인쇄용 산출물을 생성합니다.
 1. **`<name>_print_bleed.svg`**: Adobe Illustrator에서 세부 수정할 수 있는 100% 윤곽선 순수 벡터 SVG.
@@ -172,8 +172,8 @@ flowchart TD
         LAY --> FIN
     end
 
-    subgraph S4["Stage 4: 로컬 초해상도(필요 시) 및 CMYK PDF/X-1a (upscale_image.py / export_cmyk_pdf.py)"]
-        CMYK["로컬 Real-ESRGAN ONNX/ncnn 초해상도 + Ghostscript 무손실 PDF/X-1a 및 프리플라이트<br/>(벡터 SVG·래스터 직출력: 스마트 도련·칼선·5080 mm 초과 자동 축척 + TrimBox/BleedBox)"]:::stage4Style
+    subgraph S4["Stage 4: 로컬 초해상도, CMYK PDF/X-1a 및 최종 교정 검증 (upscale_image.py / export_cmyk_pdf.py / verify_print.py)"]
+        CMYK["로컬 Real-ESRGAN ONNX/ncnn 초해상도 + 무손실 PDF/X-1a + TrimBox 실측 교정 검증<br/>(스마트 도련·칼선·5080 mm 초과 축척 + CIS/마스코트 윤곽·누락 감사 시트)"]:::stage4Style
     end
 
     subgraph Deliverables["최종 인쇄 산출물"]
@@ -211,10 +211,11 @@ raster-to-print/
 │           ├── trace_region.py          # Flood-Fill/그라데이션 제거, VTracer --out/--id/--sharp/--upscale 및 충실도 검증
 │           ├── assemble_svg.py          # 로컬 제로 토큰 SVG 조각 조립 도구 (data-include / INCLUDE)
 │           ├── outline_svg_text.py      # 초소형 글자 폴백 엔진 (--font-dir, 4단계 굵기, textLength, -o)
-│           ├── finalize_svg.py          # 자동 조립, 겹침 검사, 아웃라인, 도련, 시각 차이, 300% 확대 및 QR 일치 검증
+│           ├── finalize_svg.py          # 자동 조립, 겹침 검사, 아웃라인, 도련, 시각 차이, 감사 시트 및 QR 일치 검증
 │           ├── upscale_image.py         # 로컬 무API 초해상도 (ncnn/ONNX Real-ESRGAN, 심리스 타일링, QR 가드레일)
-│           └── export_cmyk_pdf.py       # 무손실 CMYK PDF/X-1a(SVG·래스터 직출력, fit, 축척, 칼선) 및 프리플라이트
+│           ├── verify_print.py          # 종단간 CIS/마스코트/PDF TrimBox 검증 (Edge F1, P95 이동, 누락 탐지, 감사 시트)
+│           └── export_cmyk_pdf.py       # 무손실 CMYK PDF/X-1a(SVG·래스터 직출력, fit, 축척, 칼선, PDF 교정 검증)
 ├── tests/
-│   └── test_raster_to_print.py  # 타일 분할, Flood-Fill, 조립, QR 일치, 로컬 초해상도, 칼선 및 CMYK PDF 테스트
+│   └── test_raster_to_print.py  # 타일 분할, Flood-Fill, 조립, QR, 초해상도, 칼선, 종단간 검증 및 PDF 테스트
 └── README*.md
 ```

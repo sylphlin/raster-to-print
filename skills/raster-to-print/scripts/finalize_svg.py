@@ -18,6 +18,7 @@ import assemble_svg  # noqa: E402
 import inspect_image  # noqa: E402
 import outline_svg_text  # noqa: E402
 import trace_region  # noqa: E402
+import verify_print  # noqa: E402
 
 MM_PER_INCH = 25.4
 _PATH_TOKEN_RE = re.compile(r"[MmLlHhVvCcQqZz]|[-+]?(?:\d*\.\d+|\d+)(?:[eE][-+]?\d+)?")
@@ -509,6 +510,8 @@ def render_preview(
     qr_manifest: str | None = None,
     zoom_box: tuple[int, int, int, int] | None = None,
     zoom_center: bool = False,
+    protected_regions: list[dict[str, object]] | None = None,
+    audit_out: str | None = None,
 ) -> dict[str, object] | None:
     """Render SVG via resvg-py for tile clarity, slice adaptive 2D tiles, and verify QR parity and visual diff."""
     with open(svg_path, encoding="utf-8") as f:
@@ -579,6 +582,7 @@ def render_preview(
         else:
             print("[QR Verify] No QR codes detected in preview.")
 
+    verify_report: dict[str, object] | None = None
     if source_image and bleed_vb and trim_vb:
         verify_visual_diff(
             source_image_path=source_image,
@@ -589,6 +593,17 @@ def render_preview(
             diff_out=diff_out or f"{stem}_diff.png",
             always_save_diff=diff_out is not None,
         )
+        preview_trim = _crop_preview_to_trim(img, bleed_vb, trim_vb)
+        verify_report = verify_print.verify_rendered_pair(
+            source_image=source_image,
+            rendered_image=preview_trim,
+            profile="svg",
+            protected_regions=protected_regions,
+            check_qr=False,
+            audit_out=audit_out or f"{stem}_audit_sheet.png",
+        )
+        for line in verify_print.format_verification_report(verify_report):
+            print(line)
         if zoom_box is not None or zoom_center:
             save_zoom_comparison(
                 source_image_path=source_image,
@@ -598,7 +613,7 @@ def render_preview(
                 out_path=f"{stem}_zoom_compare.png",
                 zoom_box=zoom_box,
             )
-    return qr_result
+    return verify_report if verify_report is not None else qr_result
 
 
 def main() -> None:
@@ -628,6 +643,27 @@ def main() -> None:
         help="Optional Step 1 inspect_image.py --json manifest for QR payload parity verification",
     )
     parser.add_argument("--diff-out", default=None, help="Optional explicit path for 3-panel visual diff PNG")
+    parser.add_argument(
+        "--protect-manifest",
+        default=None,
+        help="Optional JSON manifest of protected CIS/Logo regions recorded by trace_region.py",
+    )
+    parser.add_argument(
+        "--protect-region",
+        action="append",
+        default=[],
+        help="Explicit protected CIS/Logo box as x,y,w,h[:label] (repeatable)",
+    )
+    parser.add_argument(
+        "--audit-out",
+        default=None,
+        help="Optional output path for 200-300%% side-by-side audit sheet PNG (default: <stem>_audit_sheet.png)",
+    )
+    parser.add_argument(
+        "--strict",
+        action="store_true",
+        help="Exit with code 2 if [Print Verify FAIL] is detected (default: warn and allow agent fix loop)",
+    )
     parser.add_argument(
         "--zoom-box",
         default=None,
@@ -688,9 +724,10 @@ def main() -> None:
     # 3. Add bleed & corner crop marks (returns pre-bleed trim viewBox)
     trim_vb = add_bleed_and_marks(outlined_svg, bleed_svg, args.bleed_mm, args.crop_marks, args.dpi)
 
-    # 4. Render full preview + adaptive 2D tiles, verify QR parity, and run optional visual diff gate
+    # 4. Render full preview + adaptive 2D tiles, verify QR parity, and run unified visual/CIS verification
     parsed_zoom = inspect_image.parse_qr_region(args.zoom_box) if args.zoom_box else None
-    render_preview(
+    protected = verify_print.load_protected_regions(args.protect_manifest, args.protect_region)
+    vp_res = render_preview(
         bleed_svg,
         stem,
         args.tile_px,
@@ -701,7 +738,11 @@ def main() -> None:
         qr_manifest=args.qr_manifest,
         zoom_box=parsed_zoom,
         zoom_center=args.zoom_center,
+        protected_regions=protected,
+        audit_out=args.audit_out,
     )
+    if args.strict and vp_res is not None and not vp_res.get("passed", True):
+        sys.exit(2)
 
 
 if __name__ == "__main__":

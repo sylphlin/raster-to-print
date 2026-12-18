@@ -710,11 +710,22 @@ def analyze_image_surface(img: Image.Image) -> tuple[str, float]:
     q_arr = np.array(quant, dtype=np.float32)
     diff = np.abs(arr - q_arr).mean(axis=2)
 
+    # Exclude 1-2 px high-gradient anti-aliased edges so crisp flat logos do not score as soft-shaded art
+    gx = np.abs(np.diff(arr, axis=1, prepend=arr[:, :1, :])).mean(axis=2)
+    gy = np.abs(np.diff(arr, axis=0, prepend=arr[:1, :, :])).mean(axis=2)
+    smooth_interior = (gx + gy) < 12.0
+
     if bg_type != "full-bleed":
         fg_mask = np.linalg.norm(arr - med, axis=2) > 12.0
-        score = float(diff[fg_mask].mean()) if fg_mask.any() else float(diff.mean())
+        eval_mask = fg_mask & smooth_interior
+        if int(eval_mask.sum()) >= 32:
+            score = float(diff[eval_mask].mean())
+        elif fg_mask.any():
+            score = float(diff[fg_mask].mean())
+        else:
+            score = float(diff.mean())
     else:
-        score = float(diff.mean())
+        score = float(diff[smooth_interior].mean()) if int(smooth_interior.sum()) >= 32 else float(diff.mean())
     return bg_type, round(score, 2)
 
 

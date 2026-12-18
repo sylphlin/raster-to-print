@@ -4,6 +4,7 @@ import contextlib
 import io
 import json
 import os
+import shutil
 import sys
 import tempfile
 import unittest
@@ -26,6 +27,7 @@ import inspect_image  # noqa: E402
 import outline_svg_text  # noqa: E402
 import trace_region  # noqa: E402
 import upscale_image  # noqa: E402
+import verify_print  # noqa: E402
 
 
 class TestAdaptiveTiling(unittest.TestCase):
@@ -1174,6 +1176,187 @@ class TestLocalUpscaleImage(unittest.TestCase):
                 up_onnx = upscale_image._upscale_onnx_pass(rgb_small, "/tmp/fake.onnx", tile_size=32, tile_overlap=8)
                 self.assertEqual(up_onnx.size, (120, 80))
                 self.assertEqual(up_onnx.getpixel((60, 40)), (200, 120, 60))
+
+
+class TestUnifiedPrintVerification(unittest.TestCase):
+    """Verify v2.0c end-to-end print verification: CIS lockups, mascot eye/line drift, omissions, and PDF proof."""
+
+    def _draw_cis_lockup(self, slash_slanted: bool = True, icon_color: tuple[int, int, int] = (217, 119, 87)):
+        img = Image.new("RGB", (400, 400), (255, 255, 255))
+        draw = ImageDraw.Draw(img)
+        # Top starburst icon in brand terracotta orange
+        cx, cy = 200, 110
+        for ang_deg in range(0, 360, 36):
+            rad = np.deg2rad(ang_deg)
+            x2 = cx + int(round(48 * np.cos(rad)))
+            y2 = cy + int(round(48 * np.sin(rad)))
+            draw.line((cx, cy, x2, y2), fill=icon_color, width=8)
+        draw.ellipse((cx - 14, cy - 14, cx + 14, cy + 14), fill=icon_color)
+        # Primary wordmark geometric strokes
+        draw.rectangle((60, 200, 340, 245), fill=(24, 24, 24))
+        draw.rectangle((85, 212, 315, 233), fill=(255, 255, 255))
+        # Sub-brand lockup featuring signature slanted '\' vs corrupted straight 'I'
+        draw.rectangle((100, 290, 230, 326), fill=(24, 24, 24))
+        if slash_slanted:
+            draw.line((252, 290, 272, 326), fill=(24, 24, 24), width=8)
+        else:
+            draw.line((262, 290, 262, 326), fill=(24, 24, 24), width=8)
+        draw.rectangle((286, 290, 312, 326), fill=(24, 24, 24))
+        return img
+
+    def test_cis_slash_mutation_and_brand_color_drop_caught_by_protected_gate(self) -> None:
+        src = self._draw_cis_lockup(slash_slanted=True, icon_color=(217, 119, 87))
+        mutated_slash = self._draw_cis_lockup(slash_slanted=False, icon_color=(217, 119, 87))
+        crushed_color = self._draw_cis_lockup(slash_slanted=True, icon_color=(20, 20, 20))
+        cis_region = [{"id": "cis-lockup", "bbox": [40, 40, 320, 310]}]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            audit_ok = os.path.join(tmp, "ok_audit.png")
+            res_ok = verify_print.verify_rendered_pair(
+                src, src, profile="svg", protected_regions=cis_region, check_qr=False, audit_out=audit_ok
+            )
+            self.assertTrue(bool(res_ok["passed"]))
+            self.assertTrue(os.path.isfile(audit_ok))
+
+            # Single glyph mutation ('\' -> 'I') inside sub-brand lockup must FAIL
+            res_slash = verify_print.verify_rendered_pair(
+                src, mutated_slash, profile="svg", protected_regions=cis_region, check_qr=False
+            )
+            self.assertFalse(bool(res_slash["passed"]))
+
+            # Brand orange crushed to flat black must FAIL even under cmyk-pdf gamut profile
+            res_color = verify_print.verify_rendered_pair(
+                src, crushed_color, profile="cmyk-pdf", protected_regions=cis_region, check_qr=False
+            )
+            self.assertFalse(bool(res_color["passed"]))
+            self.assertTrue(any("color" in iss or "P95Color" in iss for iss in res_color["issues"]))  # type: ignore[union-attr]
+
+    def test_mascot_eye_drift_omission_and_diecut_ignore_without_manual_regions(self) -> None:
+        def _draw_mascot(left_eye_r: int = 18, include_badge: bool = True, draw_diecut: bool = False):
+            im = Image.new("RGB", (512, 512), (255, 255, 255))
+            d = ImageDraw.Draw(im)
+            # Cream mascot head + glasses + two eyes
+            d.ellipse((110, 110, 402, 402), fill=(250, 240, 224), outline=(210, 195, 175), width=4)
+            d.ellipse((150, 210, 240, 300), outline=(50, 35, 30), width=5)
+            d.ellipse((272, 210, 362, 300), outline=(50, 35, 30), width=5)
+            d.ellipse((195 - left_eye_r, 255 - left_eye_r, 195 + left_eye_r, 255 + left_eye_r), fill=(40, 25, 20))
+            d.ellipse((317 - 18, 255 - 18, 317 + 18, 255 + 18), fill=(40, 25, 20))
+            d.ellipse((190, 245, 200, 255), fill=(255, 255, 255))
+            d.ellipse((312, 245, 322, 255), fill=(255, 255, 255))
+            if include_badge:
+                d.rectangle((420, 440, 480, 480), fill=(26, 115, 232))
+            if draw_diecut:
+                d.ellipse((92, 92, 420, 420), outline=(236, 0, 140), width=2)
+            return im
+
+        src = _draw_mascot(left_eye_r=18, include_badge=True, draw_diecut=False)
+        eye_drifted = _draw_mascot(left_eye_r=27, include_badge=True, draw_diecut=False)
+        missing_badge = _draw_mascot(left_eye_r=18, include_badge=False, draw_diecut=False)
+        with_diecut = _draw_mascot(left_eye_r=18, include_badge=True, draw_diecut=True)
+
+        # 1. Left eye enlarged -> caught automatically with ZERO manual protected regions
+        res_eye = verify_print.verify_rendered_pair(src, eye_drifted, profile="raster", check_qr=False)
+        self.assertFalse(bool(res_eye["passed"]))
+
+        # 2. Missing small badge -> caught by anti-omission cluster detector
+        res_omit = verify_print.verify_rendered_pair(src, missing_badge, profile="svg", check_qr=False)
+        self.assertFalse(bool(res_omit["passed"]))
+        self.assertGreaterEqual(len(res_omit["fine_grid"]["omissions"]), 1)  # type: ignore[index]
+
+        # 3. Intentional outer magenta die-cut contour ignored cleanly when ignore_diecut=True
+        res_die = verify_print.verify_rendered_pair(
+            src, with_diecut, profile="cmyk-pdf", ignore_diecut=True, check_qr=False
+        )
+        self.assertTrue(bool(res_die["passed"]))
+
+    def test_trace_protect_manifest_finalize_audit_and_cmyk_pdf_proof(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            src_path = os.path.join(tmp, "badge_src.png")
+            frag_path = os.path.join(tmp, "traces", "brand.svgfrag")
+            manifest_path = os.path.join(tmp, "protected.json")
+            layout_svg = os.path.join(tmp, "poster_raw.svg")
+
+            img = Image.new("RGB", (320, 200), (255, 255, 255))
+            draw = ImageDraw.Draw(img)
+            draw.rectangle((40, 40, 140, 140), fill=(26, 115, 232))
+            draw.ellipse((170, 40, 270, 140), fill=(234, 67, 53))
+            img.save(src_path)
+
+            # 1. trace_region records protected region automatically into manifest
+            argv_trace = [
+                "trace_region.py",
+                "--image",
+                src_path,
+                "--x",
+                "30",
+                "--y",
+                "30",
+                "--w",
+                "250",
+                "--h",
+                "120",
+                "--mode",
+                "vtracer",
+                "--colors",
+                "4",
+                "--id",
+                "brand-lockup",
+                "--out",
+                frag_path,
+                "--protect-manifest",
+                manifest_path,
+            ]
+            with (
+                mock.patch.object(sys, "argv", argv_trace),
+                contextlib.redirect_stdout(io.StringIO()),
+                contextlib.redirect_stderr(io.StringIO()),
+            ):
+                trace_region.main()
+            self.assertTrue(os.path.isfile(manifest_path))
+            loaded = verify_print.load_protected_regions(manifest_path)
+            self.assertEqual(len(loaded), 1)
+            self.assertEqual(loaded[0]["id"], "brand-lockup")
+
+            # 2. finalize_svg verifies protected regions and emits <stem>_audit_sheet.png
+            with open(layout_svg, "w", encoding="utf-8") as f:
+                f.write(
+                    '<svg xmlns="http://www.w3.org/2000/svg" width="27.09mm" height="16.93mm" viewBox="0 0 320 200">\n'
+                    '  <rect x="0" y="0" width="320" height="200" fill="#ffffff"/>\n'
+                    '  <g id="layer-brand" data-include="traces/brand.svgfrag"/>\n'
+                    "</svg>\n"
+                )
+            fin_out = io.StringIO()
+            argv_fin = [
+                "finalize_svg.py",
+                layout_svg,
+                "--source-image",
+                src_path,
+                "--protect-manifest",
+                manifest_path,
+            ]
+            with mock.patch.object(sys, "argv", argv_fin), contextlib.redirect_stdout(fin_out):
+                finalize_svg.main()
+            self.assertIn("[Print Verify PASS]", fin_out.getvalue())
+            self.assertTrue(os.path.isfile(os.path.join(tmp, "poster_audit_sheet.png")))
+
+            # 3. Real Ghostscript TrimBox proof verification on CMYK PDF when gs is available
+            if shutil.which("gs"):
+                rgb_pdf = os.path.join(tmp, "raster_rgb.pdf")
+                bled = export_cmyk_pdf.apply_solid_bleed(img, bleed_px=35, fill_rgb=(255, 255, 255))
+                w_mm, h_mm = export_cmyk_pdf.raster_to_rgb_pdf(
+                    bled, rgb_pdf, trim_w_mm=27.09, trim_h_mm=16.93, bleed_mm=3.0, crop_marks=True
+                )
+                export_cmyk_pdf.finalize_cmyk_pdf(rgb_pdf, w_mm, h_mm, bleed_mm=3.0, crop_marks=True)
+                pdf_audit = os.path.join(tmp, "pdf_audit.png")
+                pdf_res = verify_print.verify_print_deliverable(
+                    source_path=src_path,
+                    deliverable_path=rgb_pdf,
+                    profile="cmyk-pdf",
+                    protect_manifest=manifest_path,
+                    audit_out=pdf_audit,
+                )
+                self.assertTrue(bool(pdf_res["passed"]), f"Unexpected PDF verify issues: {pdf_res['issues']}")
+                self.assertTrue(os.path.isfile(pdf_audit))
 
 
 if __name__ == "__main__":

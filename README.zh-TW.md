@@ -38,7 +38,7 @@ AI 生圖工具（或遺失 `.ai` / `.psd` 原始設計檔時）手邊往往只�
 | **QR Code 邊緣圓滑化、遺失中心品牌 Logo 或印出來掃不到** | 支援一般與品牌 Logo QR Code 以 **90° 銳利直角多邊形**描繪（`--sharp`，保留中心 Logo 與品牌色彩），並透過 `zxing-cpp`（OpenCV 備援）自動比對原圖與成品的解碼內容一致性 |
 | **沒留出血裁出白邊、大圖比例失真或缺少貼紙刀模線** | 寫入實體 `mm` 尺寸（支援 `--fit contain|cover`、視距 DPI、超 `5080 mm` 自動縮比例）、延伸滿版出血（預設 `3 mm`）、四角裁切線與選配純向量 `--die-cut-mm` 刀模線 |
 | **RGB 被退件、PDF 點陣遭有損壓縮、或黑字變四色黑** | 匯出無損 `FlateEncode` `DeviceCMYK` **PDF/X-1a**（亞洲 `JapanColor`／歐洲 `FOGRA39`／北美 `GRACoL`，並含 Ghostscript `default_cmyk.icc` 備援），黑字與 QR 正規化為 **純黑 `100% K`** 並通過 `pikepdf` 體檢 |
-| **描圖重影難察覺、寫實照片硬轉毀圖** | 轉外框前自動檢查重疊、定稿執行雙層視覺差異熱圖把關；純照片／水彩油畫／3D 自動改走**高解析點陣直印**不強行向量化，局部照片絕不自動描圖 |
+| **品牌 CIS 細微跑版、Mascot 眼睛／線條走樣、文字遺漏或 PDF 轉檔失真** | 透過 `verify_print.py` 貫穿 SVG 與**最終 CMYK PDF TrimBox 實測回渲染**（原解析度 CIS 鎖定、全圖細網格最差區塊 SSIM/Edge F1、P95 邊界位移、品牌色留存、防遺漏連通塊與 200–300% `_audit_sheet.png` 審查總表） |
 
 在 **Linux** 與 **macOS** 上，一行指令即可產出兩份印刷級交付檔：
 1. **`<name>_print_bleed.svg`**：可進 Adobe Illustrator 微調的 100% 全外框純向量檔。
@@ -172,8 +172,8 @@ flowchart TD
         LAY --> FIN
     end
 
-    subgraph S4["階段 4：本機開源升頻（按需）與 CMYK PDF/X-1a (upscale_image.py / export_cmyk_pdf.py)"]
-        CMYK["本機 Real-ESRGAN ONNX/ncnn 升頻（低解析時）+ Ghostscript 無損 PDF/X-1a 與體檢<br/>(支援向量 SVG 與點陣直印：智慧出血、刀模線、超 5080 mm 縮比例 + TrimBox/BleedBox)"]:::stage4Style
+    subgraph S4["階段 4：本機升頻、CMYK PDF/X-1a 與最終校樣驗證 (upscale_image.py / export_cmyk_pdf.py / verify_print.py)"]
+        CMYK["本機 Real-ESRGAN ONNX/ncnn 升頻 + 無損 PDF/X-1a + TrimBox 回渲染終極驗收<br/>(智慧出血、刀模線、超 5080 mm 縮比例 + CIS/Mascot 邊緣位移防遺漏審查總表)"]:::stage4Style
     end
 
     subgraph Deliverables["最終印刷交付產物"]
@@ -211,10 +211,11 @@ raster-to-print/
 │           ├── trace_region.py          # Flood-Fill/漸層去背、VTracer --out/--id/--sharp/--upscale 與保真度驗證
 │           ├── assemble_svg.py          # 本機零 token SVG 片段組裝工具 (data-include / INCLUDE)
 │           ├── outline_svg_text.py      # 極小字備援轉外框引擎 (--font-dir、4 段字重、textLength、-o)
-│           ├── finalize_svg.py          # 自動組裝、碰撞檢查、轉外框、出血、視覺比對、300% 放大與 QR 一致性
+│           ├── finalize_svg.py          # 自動組裝、碰撞檢查、轉外框、出血、視覺比對、審查總表與 QR 一致性
 │           ├── upscale_image.py         # 本機零 API 開源超解析（ncnn/ONNX Real-ESRGAN、無縫分塊、QR 護欄）
-│           └── export_cmyk_pdf.py       # 無損 CMYK PDF/X-1a（SVG 與點陣直印、fit、縮比例、刀模線）與體檢
+│           ├── verify_print.py          # 端對端 CIS/Mascot/PDF TrimBox 保真驗證（Edge F1、P95 位移、防遺漏、審查表）
+│           └── export_cmyk_pdf.py       # 無損 CMYK PDF/X-1a（SVG 與點陣直印、fit、縮比例、刀模線、PDF 校樣驗證）
 ├── tests/
-│   └── test_raster_to_print.py  # 切片、Flood-Fill、組裝、QR 一致性、本機升頻、刀模線與 CMYK PDF 測試
+│   └── test_raster_to_print.py  # 切片、Flood-Fill、組裝、QR、本機升頻、刀模線、端對端驗證與 CMYK PDF 測試
 └── README*.md
 ```
