@@ -1582,6 +1582,93 @@ class TestPrepressHardeningAndMultiscript(unittest.TestCase):
         )
         self.assertTrue(bool(res_ignored["passed"]), f"Ignored watermark should pass: {res_ignored['issues']}")
 
+    def test_cross_aspect_4x3_to_a1_svg_extension_raster_auto_fit_and_verify_alignment(self) -> None:
+        # 1. Preset orientation auto-matching: 3:4 portrait -> A1 (594x841), 4:3 landscape -> A1 (841x594)
+        self.assertEqual(inspect_image.resolve_preset_mm("A1", 300, 400), (594.0, 841.0))
+        self.assertEqual(inspect_image.resolve_preset_mm("A1", 400, 300), (841.0, 594.0))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # 2. Track A SVG: 3:4 source (300x400) finalized to --preset A1 extends viewBox & passes verify_print
+            src_3x4 = Image.new("RGB", (300, 400), (15, 23, 42))
+            d = ImageDraw.Draw(src_3x4)
+            d.rounded_rectangle((60, 120, 240, 280), radius=16, fill=(217, 119, 87))
+            src_path = os.path.join(tmp, "poster_3x4.png")
+            src_3x4.save(src_path)
+
+            raw_svg = os.path.join(tmp, "poster_raw.svg")
+            with open(raw_svg, "w", encoding="utf-8") as f:
+                f.write(
+                    '<svg xmlns="http://www.w3.org/2000/svg" width="25.4mm" height="33.87mm" viewBox="0 0 300 400">\n'
+                    '  <rect x="0" y="0" width="300" height="400" fill="#0f172a"/>\n'
+                    '  <rect x="60" y="120" width="180" height="160" rx="16" ry="16" fill="#d97757"/>\n'
+                    "</svg>\n"
+                )
+
+            fin_out = io.StringIO()
+            argv_fin = [
+                "finalize_svg.py",
+                raw_svg,
+                "--preset",
+                "A1",
+                "--source-image",
+                src_path,
+                "--protect-region",
+                "50,110,200,180:center-mark",
+            ]
+            with mock.patch.object(sys, "argv", argv_fin), contextlib.redirect_stdout(fin_out):
+                finalize_svg.main()
+            out_log = fin_out.getvalue()
+            self.assertIn("[Canvas Fit] Extended SVG viewBox", out_log)
+            self.assertIn("Trim: 594.00x841.00mm", out_log)
+            self.assertIn("[Print Verify PASS]", out_log)
+            self.assertIn("fit=contain", out_log)
+
+            # 3. Track B full-bleed 4:3 -> A1 landscape defaults to --fit cover (zero white bars) & passes verify_print
+            yy, xx = np.mgrid[0:300, 0:400].astype(np.float32)
+            fb_arr = np.stack([xx * 0.6, yy * 0.8, 220.0 - 0.3 * xx], axis=2)
+            fb_img = Image.fromarray(np.clip(fb_arr, 0, 255).astype(np.uint8), mode="RGB")
+            d_fb = ImageDraw.Draw(fb_img)
+            d_fb.ellipse((140, 90, 260, 210), fill=(245, 240, 220), outline=(40, 30, 20), width=6)
+            fb_path = os.path.join(tmp, "fullbleed_4x3.png")
+            fb_img.save(fb_path)
+
+            _bled, tw_mm, th_mm, _dpi, metrics = export_cmyk_pdf.prepare_raster_for_print(
+                fb_path, bleed_mm=3.0, fit_mode="auto", preset="A1"
+            )
+            self.assertEqual(metrics["resolved_fit"], "cover")
+            self.assertAlmostEqual(tw_mm, 841.0, places=1)
+            self.assertAlmostEqual(th_mm, 594.0, places=1)
+            trim_cover = metrics["trim_img"]
+            # Standalone auto-alignment in verify_print detects cover alignment & shifts protected box cleanly
+            res_cover = verify_print.verify_rendered_pair(
+                fb_img,
+                trim_cover,
+                profile="raster",
+                protected_regions=[{"id": "center-badge", "bbox": [130, 80, 140, 140]}],
+                fit_mode="auto",
+                check_qr=False,
+            )
+            self.assertTrue(bool(res_cover["passed"]), f"Cover-aligned verify should pass: {res_cover['issues']}")
+            self.assertEqual(res_cover["aspect_fit"], "cover")
+
+            # 4. Track B solid-bg 3:4 -> A1 portrait defaults to --fit contain (seamless bg pad, zero crop)
+            _bled_s, tw_s, th_s, _dpi_s, metrics_s = export_cmyk_pdf.prepare_raster_for_print(
+                src_path, bleed_mm=3.0, fit_mode="auto", preset="A1"
+            )
+            self.assertEqual(metrics_s["resolved_fit"], "contain")
+            self.assertAlmostEqual(tw_s, 594.0, places=1)
+            self.assertAlmostEqual(th_s, 841.0, places=1)
+            res_contain = verify_print.verify_rendered_pair(
+                src_3x4,
+                metrics_s["trim_img"],
+                profile="raster",
+                protected_regions=[{"id": "center-mark", "bbox": [50, 110, 200, 180]}],
+                fit_mode="auto",
+                check_qr=False,
+            )
+            self.assertTrue(bool(res_contain["passed"]), f"Contain-aligned verify should pass: {res_contain['issues']}")
+            self.assertEqual(res_contain["aspect_fit"], "contain")
+
 
 if __name__ == "__main__":
     unittest.main()

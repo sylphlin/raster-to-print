@@ -22,14 +22,30 @@ MM_PER_INCH = 25.4
 MAX_PDF13_MM = 5080.0  # PDF 1.3 single-page limit (200 in / 14400 pt)
 
 PRINT_PRESETS_MM: dict[str, tuple[float, float]] = {
-    "a4": (210.0, 297.0),
+    "a0": (841.0, 1189.0),
+    "a1": (594.0, 841.0),
+    "a2": (420.0, 594.0),
     "a3": (297.0, 420.0),
+    "a4": (210.0, 297.0),
     "a5": (148.0, 210.0),
+    "b1": (707.0, 1000.0),
+    "b2": (500.0, 707.0),
     "postcard": (105.0, 148.0),
     "sticker-50": (50.0, 50.0),
     "sticker-80": (80.0, 80.0),
     "sticker-100": (100.0, 100.0),
 }
+
+
+def resolve_preset_mm(preset: str, src_w: float, src_h: float) -> tuple[float, float]:
+    """Resolve a named print preset to (width_mm, height_mm), matching portrait/landscape orientation."""
+    key = preset.strip().lower()
+    if key not in PRINT_PRESETS_MM:
+        raise ValueError(f"Unknown --preset '{preset}'. Valid: {', '.join(sorted(PRINT_PRESETS_MM))}")
+    pw, ph = PRINT_PRESETS_MM[key]
+    if pw != ph and src_w != src_h and (src_w > src_h) != (pw > ph):
+        return ph, pw
+    return pw, ph
 
 
 def _get_zxing():
@@ -745,10 +761,7 @@ def compute_print_budget(
     tw = target_width_mm
     th = target_height_mm
     if preset:
-        key = preset.strip().lower()
-        if key not in PRINT_PRESETS_MM:
-            raise ValueError(f"Unknown --preset '{preset}'. Valid: {', '.join(sorted(PRINT_PRESETS_MM))}")
-        pw, ph = PRINT_PRESETS_MM[key]
+        pw, ph = resolve_preset_mm(preset, float(w), float(h))
         tw = tw if tw is not None else pw
         th = th if th is not None else ph
 

@@ -192,22 +192,31 @@ def parse_mm(value: str | None, fallback_px: float, dpi: float) -> float:
     return float(val) / dpi * MM_PER_INCH
 
 
-def build_crop_marks(trim_w: float, trim_h: float, bleed_px: float, px_per_mm: float) -> str:
-    """Build 4-corner trim crop marks outside the bleed zone."""
+def build_crop_marks(
+    trim_w: float,
+    trim_h: float,
+    bleed_px: float,
+    px_per_mm: float,
+    vx: float = 0.0,
+    vy: float = 0.0,
+) -> str:
+    """Build 4-corner trim crop marks outside the bleed zone around (vx, vy, trim_w, trim_h)."""
     offset = bleed_px + 1.5 * px_per_mm
     length = 5.0 * px_per_mm
     stroke_w = max(0.8, 0.25 * px_per_mm * 0.352778)
+    x0, y0 = vx, vy
+    x1, y1 = vx + trim_w, vy + trim_h
     lines = [
-        (0, -offset, 0, -offset - length),
-        (-offset, 0, -offset - length, 0),
-        (trim_w, -offset, trim_w, -offset - length),
-        (trim_w + offset, 0, trim_w + offset + length, 0),
-        (0, trim_h + offset, 0, trim_h + offset + length),
-        (-offset, trim_h, -offset - length, trim_h),
-        (trim_w, trim_h + offset, trim_w, trim_h + offset + length),
-        (trim_w + offset, trim_h, trim_w + offset + length, trim_h),
+        (x0, y0 - offset, x0, y0 - offset - length),
+        (x0 - offset, y0, x0 - offset - length, y0),
+        (x1, y0 - offset, x1, y0 - offset - length),
+        (x1 + offset, y0, x1 + offset + length, y0),
+        (x0, y1 + offset, x0, y1 + offset + length),
+        (x0 - offset, y1, x0 - offset - length, y1),
+        (x1, y1 + offset, x1, y1 + offset + length),
+        (x1 + offset, y1, x1 + offset + length, y1),
     ]
-    segs = [f'<line x1="{x1:.2f}" y1="{y1:.2f}" x2="{x2:.2f}" y2="{y2:.2f}"/>' for x1, y1, x2, y2 in lines]
+    segs = [f'<line x1="{lx1:.2f}" y1="{ly1:.2f}" x2="{lx2:.2f}" y2="{ly2:.2f}"/>' for lx1, ly1, lx2, ly2 in lines]
     return (
         f'<g id="layer-crop-marks" stroke="#000000" stroke-width="{stroke_w:.2f}" '
         f'stroke-linecap="square">\n    ' + "\n    ".join(segs) + "\n  </g>"
@@ -215,23 +224,77 @@ def build_crop_marks(trim_w: float, trim_h: float, bleed_px: float, px_per_mm: f
 
 
 def add_bleed_and_marks(
-    input_svg: str, output_svg: str, bleed_mm: float, crop_marks: bool, dpi: float
+    input_svg: str,
+    output_svg: str,
+    bleed_mm: float,
+    crop_marks: bool,
+    dpi: float,
+    target_width_mm: float | None = None,
+    target_height_mm: float | None = None,
+    preset: str | None = None,
+    fit_mode: str = "auto",
 ) -> tuple[float, float, float, float]:
-    """Expand canvas for bleed, extend full-canvas background rects, and return pre-bleed trim (vx, vy, vw, vh)."""
+    """Adapt optional target paper/mm aspect ratio, expand bleed & crop marks, and return trim (vx, vy, vw, vh)."""
     with open(input_svg, encoding="utf-8") as f:
         svg = f.read()
 
     vb_match = re.search(r'viewBox="([^"]+)"', svg)
     if not vb_match:
         raise SystemExit("Input SVG must have a viewBox attribute.")
-    vx, vy, vw, vh = (float(v) for v in vb_match.group(1).split())
+    orig_vx, orig_vy, orig_vw, orig_vh = (float(v) for v in vb_match.group(1).split())
 
     w_match = re.search(r'<svg[^>]*\bwidth="([^"]+)"', svg)
     h_match = re.search(r'<svg[^>]*\bheight="([^"]+)"', svg)
-    trim_w_mm = parse_mm(w_match.group(1) if w_match else None, vw, dpi)
-    trim_h_mm = parse_mm(h_match.group(1) if h_match else None, vh, dpi)
-    px_per_mm = (vw / trim_w_mm + vh / trim_h_mm) / 2.0
 
+    tw = target_width_mm
+    th = target_height_mm
+    if preset:
+        pw, ph = inspect_image.resolve_preset_mm(preset, orig_vw, orig_vh)
+        tw = tw if tw is not None else pw
+        th = th if th is not None else ph
+
+    if tw is not None and th is None:
+        th = tw * (orig_vh / max(1e-6, orig_vw))
+    elif th is not None and tw is None:
+        tw = th * (orig_vw / max(1e-6, orig_vh))
+
+    if tw is not None and th is not None:
+        trim_w_mm, trim_h_mm = float(tw), float(th)
+    else:
+        trim_w_mm = parse_mm(w_match.group(1) if w_match else None, orig_vw, dpi)
+        trim_h_mm = parse_mm(h_match.group(1) if h_match else None, orig_vh, dpi)
+
+    # Adapt SVG viewBox to match target paper aspect ratio without stretching (default: contain = extend vector bg)
+    src_ar = orig_vw / max(1e-6, orig_vh)
+    tgt_ar = trim_w_mm / max(1e-6, trim_h_mm)
+    eff_fit = "contain" if fit_mode == "auto" else fit_mode
+    vx, vy, vw, vh = orig_vx, orig_vy, orig_vw, orig_vh
+    aspect_adapted = abs(src_ar - tgt_ar) / max(src_ar, tgt_ar) > 0.02
+    if aspect_adapted:
+        if eff_fit == "cover":
+            if src_ar > tgt_ar:
+                vw = orig_vh * tgt_ar
+                vx = orig_vx + (orig_vw - vw) / 2.0
+            else:
+                vh = orig_vw / tgt_ar
+                vy = orig_vy + (orig_vh - vh) / 2.0
+            print(
+                f"[Canvas Fit] Center-cropped SVG viewBox ({orig_vw:.0f}x{orig_vh:.0f} -> {vw:.1f}x{vh:.1f}) "
+                f"for {trim_w_mm:.1f}x{trim_h_mm:.1f}mm (fit=cover)"
+            )
+        else:
+            if src_ar > tgt_ar:
+                vh = orig_vw / tgt_ar
+                vy = orig_vy - (vh - orig_vh) / 2.0
+            else:
+                vw = orig_vh * tgt_ar
+                vx = orig_vx - (vw - orig_vw) / 2.0
+            print(
+                f"[Canvas Fit] Extended SVG viewBox ({orig_vw:.0f}x{orig_vh:.0f} -> {vw:.1f}x{vh:.1f}) "
+                f"for {trim_w_mm:.1f}x{trim_h_mm:.1f}mm (fit=contain, zero crop)"
+            )
+
+    px_per_mm = (vw / trim_w_mm + vh / trim_h_mm) / 2.0
     bleed_px = bleed_mm * px_per_mm
     margin_mm = (bleed_mm + 7.5) if crop_marks else bleed_mm
     margin_px = margin_mm * px_per_mm
@@ -240,8 +303,14 @@ def add_bleed_and_marks(
     new_vw, new_vh = vw + 2 * margin_px, vh + 2 * margin_px
     new_w_mm, new_h_mm = trim_w_mm + 2 * margin_mm, trim_h_mm + 2 * margin_mm
 
-    svg = re.sub(r'(<svg[^>]*\bwidth=")[^"]+(")', rf"\g<1>{new_w_mm:.2f}mm\g<2>", svg, count=1)
-    svg = re.sub(r'(<svg[^>]*\bheight=")[^"]+(")', rf"\g<1>{new_h_mm:.2f}mm\g<2>", svg, count=1)
+    if w_match:
+        svg = re.sub(r'(<svg[^>]*\bwidth=")[^"]+(")', rf"\g<1>{new_w_mm:.2f}mm\g<2>", svg, count=1)
+    else:
+        svg = re.sub(r"(<svg\b)", rf'\g<1> width="{new_w_mm:.2f}mm"', svg, count=1)
+    if h_match:
+        svg = re.sub(r'(<svg[^>]*\bheight=")[^"]+(")', rf"\g<1>{new_h_mm:.2f}mm\g<2>", svg, count=1)
+    else:
+        svg = re.sub(r"(<svg\b)", rf'\g<1> height="{new_h_mm:.2f}mm"', svg, count=1)
     svg = re.sub(
         r'(<svg[^>]*\bviewBox=")[^"]+(")',
         rf"\g<1>{new_vx:.2f} {new_vy:.2f} {new_vw:.2f} {new_vh:.2f}\g<2>",
@@ -263,9 +332,19 @@ def add_bleed_and_marks(
         w_val, h_val = w_attr.group(1), h_attr.group(1)
         x_val = float(x_attr.group(1)) if x_attr else 0.0
         y_val = float(y_attr.group(1)) if y_attr else 0.0
-        is_full_w = w_val == "100%" or w_val in (str(int(vw)), str(vw))
-        is_full_h = h_val == "100%" or h_val in (str(int(vh)), str(vh))
-        if is_full_w and is_full_h and abs(x_val - vx) < 1e-3 and abs(y_val - vy) < 1e-3:
+        matches_orig = (
+            (w_val == "100%" or w_val in (str(int(orig_vw)), str(orig_vw)))
+            and (h_val == "100%" or h_val in (str(int(orig_vh)), str(orig_vh)))
+            and abs(x_val - orig_vx) < 1e-3
+            and abs(y_val - orig_vy) < 1e-3
+        )
+        matches_trim = (
+            (w_val == "100%" or w_val in (str(int(vw)), str(vw)))
+            and (h_val == "100%" or h_val in (str(int(vh)), str(vh)))
+            and abs(x_val - vx) < 1e-3
+            and abs(y_val - vy) < 1e-3
+        )
+        if matches_orig or matches_trim:
             fill_m = re.search(r'\bfill="([^"]+)"', tag)
             fill_attr = f'fill="{fill_m.group(1)}"' if fill_m else ""
             return (
@@ -274,8 +353,20 @@ def add_bleed_and_marks(
         return tag
 
     svg = re.sub(r"<rect\b[^>]*/>", expand_bg_rect, svg)
+    # In cover mode, clip artwork cleanly to the bleed box with a native PDF/X-1a vector <clipPath>
+    if aspect_adapted and eff_fit == "cover":
+        clip_def = (
+            f'<defs><clipPath id="r2p-cover-bleed-clip">'
+            f'<rect x="{bleed_x:.2f}" y="{bleed_y:.2f}" width="{bleed_w:.2f}" height="{bleed_h:.2f}"/>'
+            f"</clipPath></defs>"
+        )
+        svg = re.sub(
+            r"(<svg\b[^>]*>)", rf'\g<1>\n  {clip_def}\n  <g clip-path="url(#r2p-cover-bleed-clip)">', svg, count=1
+        )
+        svg = svg.replace("</svg>", "  </g>\n</svg>")
+
     if crop_marks:
-        marks_xml = build_crop_marks(vw, vh, bleed_px, px_per_mm)
+        marks_xml = build_crop_marks(vw, vh, bleed_px, px_per_mm, vx=vx, vy=vy)
         svg = svg.replace("</svg>", f"  {marks_xml}\n</svg>")
 
     with open(output_svg, "w", encoding="utf-8") as f:
@@ -308,6 +399,7 @@ def verify_visual_diff(
     traced_boxes: list[tuple[str, float, float, float, float]],
     diff_out: str,
     always_save_diff: bool = False,
+    fit_mode: str = "auto",
 ) -> dict[str, object]:
     """Run two-tier visual verification against the source image.
 
@@ -323,6 +415,7 @@ def verify_visual_diff(
         traced_boxes: Bounding boxes of traced groups as (label, x0, y0, x1, y1).
         diff_out: Output path for the 3-panel visual diff heatmap PNG.
         always_save_diff: When True, save the diff heatmap even if verification passes.
+        fit_mode: Cross-aspect alignment mode ('auto', 'contain', or 'cover').
 
     Returns:
         A dict containing passed status, global_mae, worst_tile_mae, issues, and diff_path.
@@ -332,10 +425,16 @@ def verify_visual_diff(
     Image.MAX_IMAGE_PIXELS = None
     src_rgba = Image.open(source_image_path).convert("RGBA")
     bg_white = Image.new("RGBA", src_rgba.size, (255, 255, 255, 255))
-    src_rgb = Image.alpha_composite(bg_white, src_rgba).convert("RGB")
+    raw_src_rgb = Image.alpha_composite(bg_white, src_rgba).convert("RGB")
 
     tx, ty, tw, th = trim_vb
-    preview_trim = _crop_preview_to_trim(preview_img, bleed_vb, trim_vb)
+    raw_preview_trim = _crop_preview_to_trim(preview_img, bleed_vb, trim_vb)
+    src_rgb, preview_trim, _, _, resolved_fit = verify_print.align_aspect_pair(
+        raw_src_rgb, raw_preview_trim, fit_mode=fit_mode
+    )
+    if resolved_fit == "contain":
+        # Traced boxes are in source coordinates (0..src_w, 0..src_h)
+        tx, ty, tw, th = 0.0, 0.0, float(raw_src_rgb.width), float(raw_src_rgb.height)
 
     max_ref = min(1200, max(src_rgb.width, src_rgb.height))
     scale_ref = max_ref / max(1, max(src_rgb.width, src_rgb.height))
@@ -442,6 +541,7 @@ def save_zoom_comparison(
     out_path: str,
     zoom_box: tuple[int, int, int, int] | None = None,
     zoom_factor: int = 3,
+    fit_mode: str = "auto",
 ) -> dict[str, float | str]:
     """Save a 300% side-by-side (Original | Vector Render) zoom comparison for a target box or image center."""
     import numpy as np
@@ -449,10 +549,12 @@ def save_zoom_comparison(
     Image.MAX_IMAGE_PIXELS = None
     src_rgba = Image.open(source_image_path).convert("RGBA")
     bg_white = Image.new("RGBA", src_rgba.size, (255, 255, 255, 255))
-    src_rgb = Image.alpha_composite(bg_white, src_rgba).convert("RGB")
-    sw, sh = src_rgb.size
+    raw_src_rgb = Image.alpha_composite(bg_white, src_rgba).convert("RGB")
 
-    preview_trim = _crop_preview_to_trim(preview_img, bleed_vb, trim_vb).resize((sw, sh), Image.Resampling.LANCZOS)
+    raw_preview_trim = _crop_preview_to_trim(preview_img, bleed_vb, trim_vb)
+    src_rgb, aligned_trim, _, _, _ = verify_print.align_aspect_pair(raw_src_rgb, raw_preview_trim, fit_mode=fit_mode)
+    sw, sh = src_rgb.size
+    preview_trim = aligned_trim.resize((sw, sh), Image.Resampling.LANCZOS)
 
     if zoom_box is not None:
         zx, zy, zw, zh = zoom_box
@@ -512,6 +614,7 @@ def render_preview(
     zoom_center: bool = False,
     protected_regions: list[dict[str, object]] | None = None,
     ignore_regions: list[tuple[int, int, int, int]] | None = None,
+    fit_mode: str = "auto",
     audit_out: str | None = None,
 ) -> dict[str, object] | None:
     """Render SVG via resvg-py for tile clarity, slice adaptive 2D tiles, and verify QR parity and visual diff."""
@@ -593,6 +696,7 @@ def render_preview(
             traced_boxes=traced_boxes or [],
             diff_out=diff_out or f"{stem}_diff.png",
             always_save_diff=diff_out is not None,
+            fit_mode=fit_mode,
         )
         preview_trim = _crop_preview_to_trim(img, bleed_vb, trim_vb)
         verify_report = verify_print.verify_rendered_pair(
@@ -601,6 +705,7 @@ def render_preview(
             profile="svg",
             protected_regions=protected_regions,
             ignore_regions=ignore_regions,
+            fit_mode=fit_mode,
             check_qr=False,
             audit_out=audit_out or f"{stem}_audit_sheet.png",
         )
@@ -614,6 +719,7 @@ def render_preview(
                 trim_vb=trim_vb,
                 out_path=f"{stem}_zoom_compare.png",
                 zoom_box=zoom_box,
+                fit_mode=fit_mode,
             )
     return verify_report if verify_report is not None else qr_result
 
@@ -633,6 +739,19 @@ def main() -> None:
     parser.add_argument("--crop-marks", dest="crop_marks", action="store_true", default=True)
     parser.add_argument("--no-crop-marks", dest="crop_marks", action="store_false")
     parser.add_argument("--dpi", type=float, default=300.0, help="Reference DPI if SVG lacks mm units")
+    parser.add_argument(
+        "--preset",
+        default=None,
+        help="Optional print paper preset (A0, A1, A2, A3, A4, A5, B1, B2, postcard, sticker-50/80/100)",
+    )
+    parser.add_argument("--target-width-mm", type=float, default=None, help="Optional target trim width in mm")
+    parser.add_argument("--target-height-mm", type=float, default=None, help="Optional target trim height in mm")
+    parser.add_argument(
+        "--fit",
+        choices=["auto", "contain", "cover"],
+        default="auto",
+        help="SVG aspect fit when target paper differs from viewBox (default: auto -> contain extends vector bg)",
+    )
     parser.add_argument(
         "--tile-px", type=int, default=1536, help="Target long-edge px per preview tile (default: 1536)"
     )
@@ -755,13 +874,24 @@ def main() -> None:
         raise SystemExit(f"[Outline FAIL] {remaining} <text> element(s) remain in {outlined_svg}")
     print(f"[Outline PASS] 0 <text> elements remain in {outlined_svg}")
 
-    # 3. Add bleed & corner crop marks (returns pre-bleed trim viewBox)
-    trim_vb = add_bleed_and_marks(outlined_svg, bleed_svg, args.bleed_mm, args.crop_marks, args.dpi)
+    # 3. Adapt optional target paper/mm aspect ratio and add bleed & corner crop marks
+    trim_vb = add_bleed_and_marks(
+        outlined_svg,
+        bleed_svg,
+        args.bleed_mm,
+        args.crop_marks,
+        args.dpi,
+        target_width_mm=args.target_width_mm,
+        target_height_mm=args.target_height_mm,
+        preset=args.preset,
+        fit_mode=args.fit,
+    )
 
     # 4. Render full preview + adaptive 2D tiles, verify QR parity, and run unified visual/CIS verification
     parsed_zoom = inspect_image.parse_qr_region(args.zoom_box) if args.zoom_box else None
     protected = verify_print.load_protected_regions(args.protect_manifest, args.protect_region)
     ignored = [verify_print.parse_ignore_region_arg(spec) for spec in args.ignore_region]
+    eff_fit = "contain" if args.fit == "auto" else args.fit
     vp_res = render_preview(
         bleed_svg,
         stem,
@@ -775,6 +905,7 @@ def main() -> None:
         zoom_center=args.zoom_center,
         protected_regions=protected,
         ignore_regions=ignored,
+        fit_mode=eff_fit,
         audit_out=args.audit_out,
     )
     if args.strict and vp_res is not None and not vp_res.get("passed", True):

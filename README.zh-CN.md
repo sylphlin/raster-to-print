@@ -211,10 +211,10 @@ raster-to-print/
 │           ├── trace_region.py          # Flood-Fill/渐变去背、VTracer --out/--id/--sharp/--upscale 与保真度验证
 │           ├── assemble_svg.py          # 本地零 token SVG 片段组装工具 (data-include / INCLUDE)
 │           ├── outline_svg_text.py      # 多语系 cmap 回退转曲引擎 (--cjk-variant、--font-dir、.notdef 检查、-o)
-│           ├── finalize_svg.py          # 自动组装、碰撞检查、转曲、出血、视觉比对、审查总表与 QR 一致性
+│           ├── finalize_svg.py          # 自动组装、转曲、--preset A0..A5 跨比例延展、出血、审查表与 QR 一致性
 │           ├── upscale_image.py         # 本地零 API 开源超分（ncnn/ONNX Real-ESRGAN、无缝分块、QR 护栏）
-│           ├── verify_print.py          # 端到端 CIS/Mascot/PDF TrimBox 保真验证（Edge F1、P95 位移、--ignore-region）
-│           └── export_cmyk_pdf.py       # 无损 CMYK PDF/X-1a（真矢量保留 Preflight、ICC 回退警示、刀模线与校样）
+│           ├── verify_print.py          # 端到端 CIS/Mascot/PDF TrimBox 保真验证（跨比例对齐、--ignore-region）
+│           └── export_cmyk_pdf.py       # 无损 CMYK PDF/X-1a（--preset、--fit auto、真矢量 Preflight、ICC 警示与刀模）
 ├── tests/
 │   └── test_raster_to_print.py  # 切片、Flood-Fill、组装、QR、本地超分、刀模线、端到端验证与 CMYK PDF 测试
 └── README*.md

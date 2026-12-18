@@ -553,7 +553,8 @@ def prepare_raster_for_print(
     target_width_mm: float | None = None,
     bleed_mode: str = "mirror",
     target_height_mm: float | None = None,
-    fit_mode: str = "contain",
+    fit_mode: str = "auto",
+    preset: str | None = None,
 ):
     """Load raster image, adapt aspect ratio without stretching, check effective DPI, and apply bleed."""
     from PIL import Image
@@ -563,10 +564,29 @@ def prepare_raster_for_print(
     bg_white = Image.new("RGBA", src_rgba.size, (255, 255, 255, 255))
     src_rgb = Image.alpha_composite(bg_white, src_rgba).convert("RGB")
 
+    if preset:
+        import inspect_image
+
+        pw, ph = inspect_image.resolve_preset_mm(preset, float(src_rgb.width), float(src_rgb.height))
+        target_width_mm = target_width_mm if target_width_mm is not None else pw
+        target_height_mm = target_height_mm if target_height_mm is not None else ph
+
     bg_type, bg_rgb = detect_border_bg(src_rgb)
+    resolved_fit = ("cover" if bg_type == "full-bleed" else "contain") if fit_mode == "auto" else fit_mode
     if target_width_mm and target_width_mm > 0 and target_height_mm and target_height_mm > 0:
+        src_ar = src_rgb.width / max(1.0, float(src_rgb.height))
+        tgt_ar = target_width_mm / max(1e-6, target_height_mm)
+        ar_diff = abs(src_ar - tgt_ar) / max(src_ar, tgt_ar)
+        if ar_diff > 0.02:
+            alt_flag = "--fit contain" if resolved_fit == "cover" else "--fit cover"
+            print(
+                f"[Fit] Aspect ratio differs by {ar_diff * 100:.1f}% (bg={bg_type}); "
+                f"using {resolved_fit} (pass {alt_flag} to override)."
+            )
         fill_rgb = bg_rgb if bg_type != "full-bleed" else (255, 255, 255)
-        src_rgb = fit_raster_to_aspect(src_rgb, target_width_mm, target_height_mm, fit_mode=fit_mode, fill_rgb=fill_rgb)
+        src_rgb = fit_raster_to_aspect(
+            src_rgb, target_width_mm, target_height_mm, fit_mode=resolved_fit, fill_rgb=fill_rgb
+        )
 
     metrics = compute_raster_print_metrics(
         src_rgb.width,
@@ -603,6 +623,7 @@ def prepare_raster_for_print(
         bled_img = apply_solid_bleed(src_rgb, bleed_px, bg_rgb) if use_solid else apply_mirror_bleed(src_rgb, bleed_px)
 
     metrics["bg_type"] = bg_type
+    metrics["resolved_fit"] = resolved_fit
     metrics["trim_img"] = src_rgb
     return bled_img, trim_w_mm, trim_h_mm, eff_dpi, metrics
 
@@ -1073,6 +1094,11 @@ def main() -> None:
         "--dpi", type=float, default=300.0, help="Raster print DPI when input is an image (default: 300)"
     )
     parser.add_argument(
+        "--preset",
+        default=None,
+        help="Optional print paper preset for raster input (A0..A5, B1, B2, postcard, sticker-50/80/100)",
+    )
+    parser.add_argument(
         "--target-width-mm", type=float, default=None, help="Optional target trim width in mm for raster input"
     )
     parser.add_argument(
@@ -1080,9 +1106,9 @@ def main() -> None:
     )
     parser.add_argument(
         "--fit",
-        choices=["contain", "cover"],
-        default="contain",
-        help="Aspect-ratio fit when both target width and height are given (default: contain, never stretches)",
+        choices=["auto", "contain", "cover"],
+        default="auto",
+        help="Aspect-ratio fit (default: auto -> cover for full-bleed photos, contain for solid backgrounds)",
     )
     parser.add_argument(
         "--bleed-mode",
@@ -1157,6 +1183,7 @@ def main() -> None:
     diecut_loops = None
     scale_factor = 1.0
     final_output = args.output_file
+    verify_fit = args.fit
 
     if is_raster:
         bled_img, trim_w_mm, trim_h_mm, eff_dpi, metrics = prepare_raster_for_print(
@@ -1167,7 +1194,9 @@ def main() -> None:
             bleed_mode=args.bleed_mode,
             target_height_mm=args.target_height_mm,
             fit_mode=args.fit,
+            preset=args.preset,
         )
+        verify_fit = str(metrics.get("resolved_fit", args.fit))
         if args.die_cut_mm and args.die_cut_mm > 0:
             trim_img = metrics["trim_img"]
             diecut_loops = generate_diecut_beziers(trim_img, trim_w_mm, trim_h_mm, args.die_cut_mm, eff_dpi)
@@ -1262,6 +1291,7 @@ def main() -> None:
                 protect_regions=args.protect_region,
                 ignore_diecut=bool(args.die_cut_mm and args.die_cut_mm > 0),
                 ignore_regions=args.ignore_region,
+                fit_mode=verify_fit,
                 audit_out=audit_path,
             )
             for line in verify_print.format_verification_report(vp_res):

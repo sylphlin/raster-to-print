@@ -220,14 +220,27 @@ def render_cmyk_pdf_trimbox(pdf_path: str, out_png: str, max_long_edge: int = 24
 
 
 def render_svg_to_rgb(svg_path: str, target_w: int, target_h: int) -> Image.Image:
-    """Render an SVG file via resvg-py to an opaque RGB PIL image."""
+    """Render an SVG file via resvg-py to an opaque RGB PIL image preserving the SVG viewBox aspect ratio."""
     import resvg_py
 
     with open(svg_path, encoding="utf-8") as f:
         svg_str = f.read()
-    svg_norm = re.sub(r'(<svg[^>]*\bwidth=")[^"]+(")', rf"\g<1>{target_w}\g<2>", svg_str, count=1)
-    svg_norm = re.sub(r'(<svg[^>]*\bheight=")[^"]+(")', rf"\g<1>{target_h}\g<2>", svg_norm, count=1)
-    png_bytes = resvg_py.svg_to_bytes(svg_string=svg_norm, width=target_w, height=target_h)
+    render_w, render_h = target_w, target_h
+    vb_m = re.search(r'viewBox="([^"]+)"', svg_str)
+    if vb_m:
+        parts = [float(v) for v in vb_m.group(1).split()]
+        if len(parts) == 4 and parts[2] > 0 and parts[3] > 0:
+            vb_ar = parts[2] / parts[3]
+            long_edge = max(target_w, target_h)
+            if vb_ar >= 1.0:
+                render_w = long_edge
+                render_h = max(1, int(round(long_edge / vb_ar)))
+            else:
+                render_h = long_edge
+                render_w = max(1, int(round(long_edge * vb_ar)))
+    svg_norm = re.sub(r'(<svg[^>]*\bwidth=")[^"]+(")', rf"\g<1>{render_w}\g<2>", svg_str, count=1)
+    svg_norm = re.sub(r'(<svg[^>]*\bheight=")[^"]+(")', rf"\g<1>{render_h}\g<2>", svg_norm, count=1)
+    png_bytes = resvg_py.svg_to_bytes(svg_string=svg_norm, width=render_w, height=render_h)
     return _load_rgb_composited(Image.open(io.BytesIO(bytes(png_bytes))))
 
 
@@ -703,6 +716,99 @@ def save_audit_sheet(
     return out_path
 
 
+def _crop_to_aspect(img: Image.Image, target_ar: float) -> tuple[Image.Image, int, int]:
+    """Center-crop img to target_ar and return (cropped_img, offset_x, offset_y)."""
+    w, h = img.size
+    cur_ar = w / max(1.0, float(h))
+    if cur_ar > target_ar:
+        new_w = max(1, int(round(h * target_ar)))
+        ox = (w - new_w) // 2
+        return img.crop((ox, 0, ox + new_w, h)), ox, 0
+    new_h = max(1, int(round(w / max(1e-6, target_ar))))
+    oy = (h - new_h) // 2
+    return img.crop((0, oy, w, oy + new_h)), 0, oy
+
+
+def _shift_and_clip_box(
+    box: tuple[int, int, int, int] | list[int],
+    dx: int,
+    dy: int,
+    max_w: int,
+    max_h: int,
+) -> tuple[int, int, int, int] | None:
+    """Shift a box by (dx, dy) and clip to [0..max_w, 0..max_h]; return None if completely outside."""
+    bx, by, bw, bh = int(box[0]), int(box[1]), int(box[2]), int(box[3])
+    x0 = max(0, min(max_w, bx + dx))
+    y0 = max(0, min(max_h, by + dy))
+    x1 = max(0, min(max_w, bx + bw + dx))
+    y1 = max(0, min(max_h, by + bh + dy))
+    if x1 - x0 < 4 or y1 - y0 < 4:
+        return None
+    return (x0, y0, x1 - x0, y1 - y0)
+
+
+def align_aspect_pair(
+    src_rgb: Image.Image,
+    ren_rgb: Image.Image,
+    fit_mode: str = "auto",
+    protected_regions: list[dict[str, object]] | None = None,
+    ignore_regions: list[tuple[int, int, int, int]] | None = None,
+) -> tuple[
+    Image.Image,
+    Image.Image,
+    list[dict[str, object]],
+    list[tuple[int, int, int, int]],
+    str,
+]:
+    """Align source and rendered images when aspect ratios differ (e.g. 3:4 source -> A1 paper).
+
+    Under 'contain', crops the centered active artwork area out of ren_rgb matching src_rgb's aspect ratio.
+    Under 'cover', crops the centered visible area out of src_rgb matching ren_rgb's aspect ratio and shifts boxes.
+    Under 'auto', picks whichever alignment yields lower thumbnail MAE.
+    """
+    prot_list = list(protected_regions or [])
+    ign_list = list(ignore_regions or [])
+    src_ar = src_rgb.width / max(1.0, float(src_rgb.height))
+    ren_ar = ren_rgb.width / max(1.0, float(ren_rgb.height))
+    if abs(src_ar - ren_ar) / max(src_ar, ren_ar) <= 0.02:
+        return src_rgb, ren_rgb, prot_list, ign_list, "exact"
+
+    mode = fit_mode.strip().lower()
+    if mode not in ("auto", "contain", "cover"):
+        mode = "auto"
+
+    ren_contain, _, _ = _crop_to_aspect(ren_rgb, src_ar)
+    src_cover, sx0, sy0 = _crop_to_aspect(src_rgb, ren_ar)
+
+    if mode == "auto":
+
+        def _thumb_mae(a: Image.Image, b: Image.Image) -> float:
+            th_w = 256
+            th_h = max(32, int(round(256.0 * a.height / max(1.0, float(a.width)))))
+            aa = np.array(a.resize((th_w, th_h), Image.Resampling.BILINEAR), dtype=np.float32)
+            bb = np.array(b.resize((th_w, th_h), Image.Resampling.BILINEAR), dtype=np.float32)
+            return float(np.abs(aa - bb).mean())
+
+        mode = "contain" if _thumb_mae(src_rgb, ren_contain) <= _thumb_mae(src_cover, ren_rgb) else "cover"
+
+    if mode == "contain":
+        return src_rgb, ren_contain, prot_list, ign_list, "contain"
+
+    # mode == "cover": shift protected & ignored boxes into the visible center-cropped source coordinates
+    vis_w, vis_h = src_cover.size
+    shifted_prot: list[dict[str, object]] = []
+    for reg in prot_list:
+        clipped = _shift_and_clip_box(reg["bbox"], -sx0, -sy0, vis_w, vis_h)  # type: ignore[arg-type]
+        if clipped is not None:
+            shifted_prot.append({**reg, "bbox": list(clipped)})
+    shifted_ign: list[tuple[int, int, int, int]] = []
+    for box in ign_list:
+        clipped = _shift_and_clip_box(box, -sx0, -sy0, vis_w, vis_h)
+        if clipped is not None:
+            shifted_ign.append(clipped)
+    return src_cover, ren_rgb, shifted_prot, shifted_ign, "cover"
+
+
 def verify_rendered_pair(
     source_image: str | Image.Image,
     rendered_image: str | Image.Image,
@@ -710,6 +816,7 @@ def verify_rendered_pair(
     protected_regions: list[dict[str, object]] | None = None,
     ignore_diecut: bool = False,
     ignore_regions: list[tuple[int, int, int, int]] | None = None,
+    fit_mode: str = "auto",
     check_qr: bool = True,
     audit_out: str | None = None,
 ) -> dict[str, object]:
@@ -722,6 +829,7 @@ def verify_rendered_pair(
         protected_regions: Optional list of {'id': str, 'bbox': [x, y, w, h]} brand/CIS lockups.
         ignore_diecut: Mask out intentional magenta die-cut lines outside artwork on white margins.
         ignore_regions: Optional list of (x, y, w, h) source boxes to exclude (e.g. intentionally removed watermarks).
+        fit_mode: Aspect-ratio alignment mode ('auto', 'contain', or 'cover') when source and output ratios differ.
         check_qr: Run QR payload parity check when source contains QR code(s).
         audit_out: Optional path to save the side-by-side 200-300% audit contact sheet PNG.
 
@@ -730,12 +838,19 @@ def verify_rendered_pair(
         omission clusters, QR parity result, and audit sheet path.
     """
     cfg = PROFILES.get(profile, PROFILES["svg"])
-    src_rgb = _load_rgb_composited(source_image)
-    ren_rgb = _load_rgb_composited(rendered_image)
+    raw_src_rgb = _load_rgb_composited(source_image)
+    raw_ren_rgb = _load_rgb_composited(rendered_image)
+    src_rgb, ren_rgb, eff_protected, eff_ignored, resolved_fit = align_aspect_pair(
+        raw_src_rgb,
+        raw_ren_rgb,
+        fit_mode=fit_mode,
+        protected_regions=protected_regions,
+        ignore_regions=ignore_regions,
+    )
 
     protected_results: list[dict[str, object]] = []
     issues: list[str] = []
-    for reg in protected_regions or []:
+    for reg in eff_protected:
         res = evaluate_protected_region(src_rgb, ren_rgb, reg, cfg)
         protected_results.append(res)
         if not res["passed"]:
@@ -746,7 +861,7 @@ def verify_rendered_pair(
         ren_rgb,
         cfg,
         ignore_diecut=ignore_diecut,
-        ignore_regions=ignore_regions,
+        ignore_regions=eff_ignored,
         top_k_hotspots=3,
     )
     issues.extend(list(grid_res["issues"]))  # type: ignore[arg-type]
@@ -754,7 +869,7 @@ def verify_rendered_pair(
     qr_res: dict[str, object] | None = None
     if check_qr:
         expected_qr_ref: str | dict[str, object]
-        if isinstance(source_image, str):
+        if isinstance(source_image, str) and resolved_fit == "exact":
             expected_qr_ref = source_image
         else:
             expected_qr_ref = {
@@ -782,6 +897,7 @@ def verify_rendered_pair(
     return {
         "passed": passed,
         "profile": profile,
+        "aspect_fit": resolved_fit,
         "protected_regions": protected_results,
         "fine_grid": grid_res,
         "qr_parity": qr_res,
@@ -795,8 +911,10 @@ def format_verification_report(report: dict[str, object]) -> list[str]:
     fg: dict[str, object] = report["fine_grid"]  # type: ignore[assignment]
     protected: list[dict[str, object]] = list(report["protected_regions"])  # type: ignore[arg-type]
     status = "PASS" if report["passed"] else "FAIL"
+    fit_tag = report.get("aspect_fit")
+    fit_str = f" | fit={fit_tag}" if fit_tag and fit_tag != "exact" else ""
     lines = [
-        f"[Print Verify {status}] profile={report['profile']} | "
+        f"[Print Verify {status}] profile={report['profile']}{fit_str} | "
         f"WorstPatch SSIM={fg['worst_ssim']:.3f} EdgeF1={fg['worst_edge_f1']:.3f} "
         f"P95Shift={fg['worst_p95_shift']:.2f}px | "
         f"Protected={len(protected)} | Omissions={len(fg['omissions'])}"
@@ -816,6 +934,7 @@ def verify_print_deliverable(
     protect_regions: list[str] | None = None,
     ignore_diecut: bool = False,
     ignore_regions: list[str] | None = None,
+    fit_mode: str = "auto",
     audit_out: str | None = None,
     json_out: str | None = None,
 ) -> dict[str, object]:
@@ -851,6 +970,7 @@ def verify_print_deliverable(
             protected_regions=regions,
             ignore_diecut=ignore_diecut,
             ignore_regions=parsed_ignores,
+            fit_mode=fit_mode,
             check_qr=True,
             audit_out=audit_out,
         )
@@ -899,6 +1019,12 @@ def main() -> None:
         help="Explicit source-pixel exclusion box as x,y,w,h[:label] (e.g. removed AI watermark corner; repeatable)",
     )
     parser.add_argument(
+        "--fit",
+        choices=["auto", "contain", "cover"],
+        default="auto",
+        help="Cross-aspect alignment mode when output paper ratio differs from source (default: auto)",
+    )
+    parser.add_argument(
         "--audit-out",
         default=None,
         help="Output path for 200-300%% side-by-side audit contact sheet PNG",
@@ -920,6 +1046,7 @@ def main() -> None:
         protect_regions=args.protect_region,
         ignore_diecut=args.ignore_diecut,
         ignore_regions=args.ignore_region,
+        fit_mode=args.fit,
         audit_out=default_audit,
         json_out=args.json_out,
     )
