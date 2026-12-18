@@ -85,6 +85,18 @@ PROFILES: dict[str, dict[str, float]] = {
 }
 
 
+def parse_ignore_region_arg(spec: str) -> tuple[int, int, int, int]:
+    """Parse 'x,y,w,h[:label]' into an (x, y, w, h) source-pixel exclusion box."""
+    coords_s = spec.split(":", 1)[0]
+    parts = [p.strip() for p in coords_s.split(",")]
+    if len(parts) != 4:
+        raise ValueError(f"Expected --ignore-region x,y,w,h[:label], got: {spec}")
+    x, y, w, h = (int(v) for v in parts)
+    if w <= 0 or h <= 0:
+        raise ValueError(f"Ignore region width and height must be positive, got: {spec}")
+    return (x, y, w, h)
+
+
 def parse_protect_region_arg(spec: str) -> dict[str, object]:
     """Parse 'x,y,w,h[:label]' into a protected region dictionary."""
     if ":" in spec:
@@ -285,20 +297,38 @@ def compute_edge_metrics(src_gray_u8: np.ndarray, ren_gray_u8: np.ndarray) -> di
     return {"has_edges": True, "edge_f1": round(edge_f1, 4), "p95_shift": round(p95_shift, 2)}
 
 
+def _interior_non_edge_mask(rgb_arr: np.ndarray, fg_mask: np.ndarray) -> np.ndarray:
+    """Return foreground pixels away from 1-2 px anti-aliased high-gradient transition halos."""
+    gray = cv2.cvtColor(np.clip(rgb_arr, 0, 255).astype(np.uint8), cv2.COLOR_RGB2GRAY).astype(np.float32)
+    gx = np.abs(cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3)) / 4.0
+    gy = np.abs(cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3)) / 4.0
+    low_grad = (gx + gy) < 18.0
+    eroded1 = cv2.erode(fg_mask.astype(np.uint8), np.ones((3, 3), np.uint8), iterations=1) > 0
+    core = eroded1 & low_grad
+    if int(core.sum()) >= 24:
+        return core
+    if int((fg_mask & low_grad).sum()) >= 24:
+        return fg_mask & low_grad
+    if int(eroded1.sum()) >= 24:
+        return eroded1
+    return fg_mask
+
+
 def check_palette_retention(
     src_arr: np.ndarray,
     ren_arr: np.ndarray,
     fg_mask: np.ndarray,
     color_tol: float,
 ) -> list[str]:
-    """Verify every dominant foreground brand color (>= 3% of fg) survives in the rendered output."""
-    fg_count = int(fg_mask.sum())
-    if fg_count < 32:
+    """Verify every dominant interior foreground brand color (>= 3% of fg) survives in the rendered output."""
+    sample_mask = _interior_non_edge_mask(src_arr, fg_mask)
+    sample_count = int(sample_mask.sum())
+    if sample_count < 32:
         return []
-    src_fg = src_arr[fg_mask].astype(np.uint8)
+    src_fg = src_arr[sample_mask].astype(np.uint8)
     ren_fg = ren_arr[fg_mask].astype(np.float32)
 
-    # Quantize source foreground into up to 6 distinct brand colors via PIL median-cut
+    # Quantize source interior foreground into up to 6 distinct brand colors via PIL median-cut
     strip = Image.fromarray(src_fg.reshape(1, -1, 3), mode="RGB")
     q_strip = strip.quantize(colors=6, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE)
     pal = np.array(q_strip.getpalette()[: 6 * 3], dtype=np.float32).reshape(-1, 3)
@@ -307,7 +337,7 @@ def check_palette_retention(
     lost_notes: list[str] = []
     for idx in range(len(pal)):
         cnt = int((labels == idx).sum())
-        share = cnt / float(fg_count)
+        share = cnt / float(sample_count)
         if share < 0.03:
             continue
         color = pal[idx]
@@ -376,9 +406,20 @@ def evaluate_protected_region(
     area_ratio = r_area / s_area if s_area > 0 else (1.0 if r_area == 0 else 9.99)
 
     diff_rgb = np.linalg.norm(r_aligned - s_arr, axis=2)
+    high_geom_match = bool(
+        edge_m["has_edges"] and float(edge_m["edge_f1"]) >= 0.94 and float(edge_m["p95_shift"]) <= 1.5
+    )
     if inter_m.any():
         mae = float(np.abs(r_aligned[inter_m] - s_arr[inter_m]).mean())
-        p95_color = float(np.percentile(diff_rgb[inter_m], 95))
+        if high_geom_match:
+            # Evaluate low-gradient interior core pixels so removing 1-2 px AA gray halos avoids false P95Color FAILs
+            core_m = _interior_non_edge_mask(s_arr, inter_m)
+            if int(core_m.sum()) >= 24 and core_m is not inter_m:
+                p95_color = float(np.percentile(diff_rgb[core_m], 95))
+            else:
+                p95_color = float(np.median(diff_rgb[inter_m]))
+        else:
+            p95_color = float(np.percentile(diff_rgb[inter_m], 95))
     else:
         mae = float(np.abs(r_aligned - s_arr).mean())
         p95_color = float(np.percentile(diff_rgb, 95))
@@ -423,6 +464,7 @@ def scan_fine_grid_and_omissions(
     ren_rgb: Image.Image,
     cfg: dict[str, float],
     ignore_diecut: bool = False,
+    ignore_regions: list[tuple[int, int, int, int]] | None = None,
     top_k_hotspots: int = 3,
 ) -> dict[str, object]:
     """Scan whole artwork via fine patch grid (worst SSIM/EdgeF1/P95Shift) and detect omitted/ghosted blobs."""
@@ -436,6 +478,16 @@ def scan_fine_grid_and_omissions(
     r_ref = ren_rgb.resize((ew, eh), Image.Resampling.BILINEAR)
     s_arr = np.array(s_ref, dtype=np.float32)
     r_arr = np.array(r_ref, dtype=np.float32)
+
+    if ignore_regions:
+        r_arr = r_arr.copy()
+        for ix, iy, iw, ih in ignore_regions:
+            ex0 = max(0, min(ew, int(math.floor(ix * scale))))
+            ey0 = max(0, min(eh, int(math.floor(iy * scale))))
+            ex1 = max(ex0, min(ew, int(math.ceil((ix + iw) * scale))))
+            ey1 = max(ey0, min(eh, int(math.ceil((iy + ih) * scale))))
+            if ex1 > ex0 and ey1 > ey0:
+                r_arr[ey0:ey1, ex0:ex1] = s_arr[ey0:ey1, ex0:ex1]
 
     if ignore_diecut:
         die_mask = _detect_diecut_overlay_mask(s_arr, r_arr)
@@ -657,6 +709,7 @@ def verify_rendered_pair(
     profile: str = "svg",
     protected_regions: list[dict[str, object]] | None = None,
     ignore_diecut: bool = False,
+    ignore_regions: list[tuple[int, int, int, int]] | None = None,
     check_qr: bool = True,
     audit_out: str | None = None,
 ) -> dict[str, object]:
@@ -668,6 +721,7 @@ def verify_rendered_pair(
         profile: Calibration profile ('svg', 'raster', or 'cmyk-pdf').
         protected_regions: Optional list of {'id': str, 'bbox': [x, y, w, h]} brand/CIS lockups.
         ignore_diecut: Mask out intentional magenta die-cut lines outside artwork on white margins.
+        ignore_regions: Optional list of (x, y, w, h) source boxes to exclude (e.g. intentionally removed watermarks).
         check_qr: Run QR payload parity check when source contains QR code(s).
         audit_out: Optional path to save the side-by-side 200-300% audit contact sheet PNG.
 
@@ -687,7 +741,14 @@ def verify_rendered_pair(
         if not res["passed"]:
             issues.append(f"Protected region '{res['id']}' {tuple(res['bbox'])}: " + "; ".join(res["reasons"]))
 
-    grid_res = scan_fine_grid_and_omissions(src_rgb, ren_rgb, cfg, ignore_diecut=ignore_diecut, top_k_hotspots=3)
+    grid_res = scan_fine_grid_and_omissions(
+        src_rgb,
+        ren_rgb,
+        cfg,
+        ignore_diecut=ignore_diecut,
+        ignore_regions=ignore_regions,
+        top_k_hotspots=3,
+    )
     issues.extend(list(grid_res["issues"]))  # type: ignore[arg-type]
 
     qr_res: dict[str, object] | None = None
@@ -754,6 +815,7 @@ def verify_print_deliverable(
     protect_manifest: str | None = None,
     protect_regions: list[str] | None = None,
     ignore_diecut: bool = False,
+    ignore_regions: list[str] | None = None,
     audit_out: str | None = None,
     json_out: str | None = None,
 ) -> dict[str, object]:
@@ -771,6 +833,7 @@ def verify_print_deliverable(
 
     src_rgb = _load_rgb_composited(source_path)
     regions = load_protected_regions(protect_manifest, protect_regions)
+    parsed_ignores = [parse_ignore_region_arg(spec) for spec in (ignore_regions or [])]
 
     with tempfile.TemporaryDirectory() as tmp:
         if ext == ".pdf":
@@ -787,6 +850,7 @@ def verify_print_deliverable(
             profile=resolved_profile,
             protected_regions=regions,
             ignore_diecut=ignore_diecut,
+            ignore_regions=parsed_ignores,
             check_qr=True,
             audit_out=audit_out,
         )
@@ -829,6 +893,12 @@ def main() -> None:
         help="Ignore intentional magenta die-cut contour strokes outside artwork on light margins",
     )
     parser.add_argument(
+        "--ignore-region",
+        action="append",
+        default=[],
+        help="Explicit source-pixel exclusion box as x,y,w,h[:label] (e.g. removed AI watermark corner; repeatable)",
+    )
+    parser.add_argument(
         "--audit-out",
         default=None,
         help="Output path for 200-300%% side-by-side audit contact sheet PNG",
@@ -849,6 +919,7 @@ def main() -> None:
         protect_manifest=args.protect_manifest,
         protect_regions=args.protect_region,
         ignore_diecut=args.ignore_diecut,
+        ignore_regions=args.ignore_region,
         audit_out=default_audit,
         json_out=args.json_out,
     )

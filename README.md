@@ -210,11 +210,11 @@ raster-to-print/
 │           ├── inspect_image.py         # Resolution/surface triage, viewing-distance DPI, QR decode/parity & 2D tiling
 │           ├── trace_region.py          # Flood-fill/gradient removal, VTracer --out/--id/--sharp/--upscale & fidelity gate
 │           ├── assemble_svg.py          # Zero-token local SVG fragment assembler (data-include / INCLUDE)
-│           ├── outline_svg_text.py      # Micro-text fallback engine (--font-dir, 4 weights, textLength, -o)
+│           ├── outline_svg_text.py      # Multi-script cmap fallback outliner (--cjk-variant, --font-dir, .notdef gate, -o)
 │           ├── finalize_svg.py          # Auto-assemble, overlap, outline, bleed, visual diff, audit sheet & QR parity
 │           ├── upscale_image.py         # Local zero-API super-resolution (ncnn/ONNX Real-ESRGAN, tiled, QR guardrail)
-│           ├── verify_print.py          # End-to-end CIS/mascot/PDF TrimBox verifier (Edge F1, P95 shift, omissions, audit sheet)
-│           └── export_cmyk_pdf.py       # Lossless CMYK PDF/X-1a (SVG & Direct Raster, fit, scale, die-cut, PDF proof)
+│           ├── verify_print.py          # End-to-end CIS/mascot/PDF TrimBox verifier (Edge F1, P95 shift, --ignore-region)
+│           └── export_cmyk_pdf.py       # Lossless CMYK PDF/X-1a (vector retention preflight, ICC fallback warn, die-cut)
 ├── tests/
 │   └── test_raster_to_print.py  # Offline unit tests for tiling, flood-fill, assembly, QR, SR, die-cut, verify & PDF
 └── README*.md

@@ -210,11 +210,11 @@ raster-to-print/
 │           ├── inspect_image.py         # 해상도·그라데이션 판별, 시청 거리 DPI 계산, QR 디코딩/일치 검증 및 2D 분할
 │           ├── trace_region.py          # Flood-Fill/그라데이션 제거, VTracer --out/--id/--sharp/--upscale 및 충실도 검증
 │           ├── assemble_svg.py          # 로컬 제로 토큰 SVG 조각 조립 도구 (data-include / INCLUDE)
-│           ├── outline_svg_text.py      # 초소형 글자 폴백 엔진 (--font-dir, 4단계 굵기, textLength, -o)
+│           ├── outline_svg_text.py      # 다국어 cmap 폴백 아웃라인 엔진 (--cjk-variant, --font-dir, .notdef 검사, -o)
 │           ├── finalize_svg.py          # 자동 조립, 겹침 검사, 아웃라인, 도련, 시각 차이, 감사 시트 및 QR 일치 검증
 │           ├── upscale_image.py         # 로컬 무API 초해상도 (ncnn/ONNX Real-ESRGAN, 심리스 타일링, QR 가드레일)
-│           ├── verify_print.py          # 종단간 CIS/마스코트/PDF TrimBox 검증 (Edge F1, P95 이동, 누락 탐지, 감사 시트)
-│           └── export_cmyk_pdf.py       # 무손실 CMYK PDF/X-1a(SVG·래스터 직출력, fit, 축척, 칼선, PDF 교정 검증)
+│           ├── verify_print.py          # 종단간 CIS/마스코트/PDF TrimBox 검증 (Edge F1, P95 이동, --ignore-region)
+│           └── export_cmyk_pdf.py       # 무손실 CMYK PDF/X-1a (벡터 유지 Preflight, ICC 폴백 경고, 칼선, 교정 검증)
 ├── tests/
 │   └── test_raster_to_print.py  # 타일 분할, Flood-Fill, 조립, QR, 초해상도, 칼선, 종단간 검증 및 PDF 테스트
 └── README*.md

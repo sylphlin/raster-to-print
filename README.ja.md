@@ -210,11 +210,11 @@ raster-to-print/
 │           ├── inspect_image.py         # 解像度・グラデ判定・視距離 DPI 計算・QR デコード/一致検証・2D 分割
 │           ├── trace_region.py          # Flood-Fill/グラデ除去・VTracer --out/--id/--sharp/--upscale・忠実度検証
 │           ├── assemble_svg.py          # ローカル零トークン SVG 断片アセンブラ (data-include / INCLUDE)
-│           ├── outline_svg_text.py      # 極小文字フォールバック変換 (--font-dir、4 ウェイト、textLength、-o)
+│           ├── outline_svg_text.py      # 多言語 cmap フォールバック変換 (--cjk-variant、--font-dir、.notdef 検査、-o)
 │           ├── finalize_svg.py          # 自動結合・衝突検査・アウトライン・塗り足し・視覚差分・監査シート・QR 検証
 │           ├── upscale_image.py         # ローカル API 不要超解像 (ncnn/ONNX Real-ESRGAN・シームレス分割・QR ガード)
-│           ├── verify_print.py          # 端対端 CIS/マスコット/PDF TrimBox 検証 (Edge F1・P95 ズレ・欠落検出・監査シート)
-│           └── export_cmyk_pdf.py       # 可逆 CMYK PDF/X-1a (SVG・ラスター直出力、fit・縮尺・カットライン・PDF 校正)
+│           ├── verify_print.py          # 端対端 CIS/マスコット/PDF TrimBox 検証 (Edge F1・P95 ズレ・--ignore-region)
+│           └── export_cmyk_pdf.py       # 可逆 CMYK PDF/X-1a (ベクター保持 Preflight・ICC 警告・カットライン・校正)
 ├── tests/
 │   └── test_raster_to_print.py  # タイル分割・Flood-Fill・結合・QR・超解像・カットライン・端対端検証テスト
 └── README*.md

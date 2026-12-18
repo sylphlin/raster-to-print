@@ -210,11 +210,11 @@ raster-to-print/
 │           ├── inspect_image.py         # 分辨率与渐变体检、视距 DPI 测算、QR 解码与一致比对、2D 切片
 │           ├── trace_region.py          # Flood-Fill/渐变去背、VTracer --out/--id/--sharp/--upscale 与保真度验证
 │           ├── assemble_svg.py          # 本地零 token SVG 片段组装工具 (data-include / INCLUDE)
-│           ├── outline_svg_text.py      # 极小字回退转曲引擎 (--font-dir、4 档字重、textLength、-o)
+│           ├── outline_svg_text.py      # 多语系 cmap 回退转曲引擎 (--cjk-variant、--font-dir、.notdef 检查、-o)
 │           ├── finalize_svg.py          # 自动组装、碰撞检查、转曲、出血、视觉比对、审查总表与 QR 一致性
 │           ├── upscale_image.py         # 本地零 API 开源超分（ncnn/ONNX Real-ESRGAN、无缝分块、QR 护栏）
-│           ├── verify_print.py          # 端到端 CIS/Mascot/PDF TrimBox 保真验证（Edge F1、P95 位移、防遗漏、审查表）
-│           └── export_cmyk_pdf.py       # 无损 CMYK PDF/X-1a（SVG 与位图直印、fit、缩比例、刀模线、PDF 校样验证）
+│           ├── verify_print.py          # 端到端 CIS/Mascot/PDF TrimBox 保真验证（Edge F1、P95 位移、--ignore-region）
+│           └── export_cmyk_pdf.py       # 无损 CMYK PDF/X-1a（真矢量保留 Preflight、ICC 回退警示、刀模线与校样）
 ├── tests/
 │   └── test_raster_to_print.py  # 切片、Flood-Fill、组装、QR、本地超分、刀模线、端到端验证与 CMYK PDF 测试
 └── README*.md

@@ -511,6 +511,7 @@ def render_preview(
     zoom_box: tuple[int, int, int, int] | None = None,
     zoom_center: bool = False,
     protected_regions: list[dict[str, object]] | None = None,
+    ignore_regions: list[tuple[int, int, int, int]] | None = None,
     audit_out: str | None = None,
 ) -> dict[str, object] | None:
     """Render SVG via resvg-py for tile clarity, slice adaptive 2D tiles, and verify QR parity and visual diff."""
@@ -599,6 +600,7 @@ def render_preview(
             rendered_image=preview_trim,
             profile="svg",
             protected_regions=protected_regions,
+            ignore_regions=ignore_regions,
             check_qr=False,
             audit_out=audit_out or f"{stem}_audit_sheet.png",
         )
@@ -655,6 +657,12 @@ def main() -> None:
         help="Explicit protected CIS/Logo box as x,y,w,h[:label] (repeatable)",
     )
     parser.add_argument(
+        "--ignore-region",
+        action="append",
+        default=[],
+        help="Explicit source-pixel exclusion box as x,y,w,h[:label] (e.g. removed AI watermark corner; repeatable)",
+    )
+    parser.add_argument(
         "--audit-out",
         default=None,
         help="Optional output path for 200-300%% side-by-side audit sheet PNG (default: <stem>_audit_sheet.png)",
@@ -680,6 +688,12 @@ def main() -> None:
     parser.add_argument(
         "--font-style", choices=["sans", "serif"], default="sans", help="Fallback text style (sans/serif)"
     )
+    parser.add_argument(
+        "--cjk-variant",
+        choices=["auto", "tc", "sc", "jp", "kr"],
+        default="auto",
+        help="Preferred CJK glyph variant: auto (detect), tc, sc, jp, or kr",
+    )
     args = parser.parse_args()
 
     stem = args.out_prefix or re.sub(r"(_raw|_print)?\.svg$", "", args.input_svg)
@@ -703,17 +717,37 @@ def main() -> None:
 
     # 2. Outline any fallback <text> elements (brand font-dir + multi-script CJK coverage aware)
     cjk_reg, cjk_bold, latin_reg, latin_bold = outline_svg_text.resolve_fonts_for_svg(
-        assembled_svg, args.cjk_font, args.latin_font, font_dir=args.font_dir, font_style=args.font_style
+        assembled_svg,
+        args.cjk_font,
+        args.latin_font,
+        font_dir=args.font_dir,
+        font_style=args.font_style,
+        cjk_variant=args.cjk_variant,
+    )
+    script_fonts = (
+        None
+        if args.cjk_font
+        else outline_svg_text.resolve_extra_script_fonts(
+            assembled_svg,
+            (cjk_reg, cjk_bold),
+            font_dir=args.font_dir,
+            font_style=args.font_style,
+            cjk_variant=args.cjk_variant,
+        )
     )
 
     if assembled_svg is raw_svg:
-        outline_svg_text.outline_svg(args.input_svg, outlined_svg, cjk_reg, cjk_bold, latin_reg, latin_bold)
+        outline_svg_text.outline_svg(
+            args.input_svg, outlined_svg, cjk_reg, cjk_bold, latin_reg, latin_bold, script_fonts=script_fonts
+        )
     else:
         with tempfile.TemporaryDirectory() as tmp_dir:
             tmp_assembled = os.path.join(tmp_dir, "assembled.svg")
             with open(tmp_assembled, "w", encoding="utf-8") as f:
                 f.write(assembled_svg)
-            outline_svg_text.outline_svg(tmp_assembled, outlined_svg, cjk_reg, cjk_bold, latin_reg, latin_bold)
+            outline_svg_text.outline_svg(
+                tmp_assembled, outlined_svg, cjk_reg, cjk_bold, latin_reg, latin_bold, script_fonts=script_fonts
+            )
 
     with open(outlined_svg, encoding="utf-8") as f:
         remaining = len(re.findall(r"<text\b", f.read()))
@@ -727,6 +761,7 @@ def main() -> None:
     # 4. Render full preview + adaptive 2D tiles, verify QR parity, and run unified visual/CIS verification
     parsed_zoom = inspect_image.parse_qr_region(args.zoom_box) if args.zoom_box else None
     protected = verify_print.load_protected_regions(args.protect_manifest, args.protect_region)
+    ignored = [verify_print.parse_ignore_region_arg(spec) for spec in args.ignore_region]
     vp_res = render_preview(
         bleed_svg,
         stem,
@@ -739,6 +774,7 @@ def main() -> None:
         zoom_box=parsed_zoom,
         zoom_center=args.zoom_center,
         protected_regions=protected,
+        ignore_regions=ignored,
         audit_out=args.audit_out,
     )
     if args.strict and vp_res is not None and not vp_res.get("passed", True):

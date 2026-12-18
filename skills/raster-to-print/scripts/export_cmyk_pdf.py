@@ -11,6 +11,7 @@ Cross-platform (Linux & macOS):
 """
 
 import argparse
+import contextlib
 import glob
 import os
 import re
@@ -136,10 +137,18 @@ def find_icc_profile(
             if pat.lower() in os.path.basename(f).lower():
                 return f
     # Fall back across all regions if the preferred regional profile is missing locally
-    for fallback_pats in ICC_PROFILES_BY_REGION.values():
+    for fb_region, fallback_pats in ICC_PROFILES_BY_REGION.items():
+        if fb_region == region:
+            continue
         for pat in fallback_pats:
             for f in files:
                 if pat.lower() in os.path.basename(f).lower():
+                    print(
+                        f"[ICC Fallback WARN] Requested region '{region}' ICC ({', '.join(patterns)}) not found; "
+                        f"using {os.path.basename(f)} ({fb_region}). "
+                        "Pass --icc-profile <path> if your print shop mandates a specific ICC.",
+                        file=sys.stderr,
+                    )
                     return f
     # Final fallback: Ghostscript built-in default_cmyk.icc (avoids macOS/Linux fresh-install failures)
     globs_to_check = gs_icc_globs if gs_icc_globs is not None else GHOSTSCRIPT_ICC_GLOBS
@@ -147,8 +156,10 @@ def find_icc_profile(
         matches = sorted(glob.glob(pattern))
         if matches:
             print(
-                f"[ICC Fallback] Using Ghostscript built-in profile: {matches[-1]} "
-                "(pass --icc-profile if your print shop mandates a specific regional ICC)."
+                f"[ICC Fallback WARN] Requested region '{region}' ICC not found; "
+                f"using Ghostscript built-in profile: {matches[-1]} "
+                "(pass --icc-profile if your print shop mandates a specific regional ICC).",
+                file=sys.stderr,
             )
             return matches[-1]
     return None
@@ -867,8 +878,111 @@ def finalize_cmyk_pdf(
         pdf.save(pdf_path, min_version="1.3", object_stream_mode=pikepdf.ObjectStreamMode.disable)
 
 
-def preflight_check(pdf_path: str) -> None:
-    """Verify PDF/X-1a print readiness: PDF <=1.3, OutputIntents, 0 fonts, 0 RGB, no SMask, TAC/hairline."""
+def check_svg_transparency(svg_path: str) -> list[str]:
+    """Scan an SVG for PDF/X-1a transparency hazards (opacity < 1, rgba, <mask>, or RGBA <image>)."""
+    import base64
+    import io
+
+    with open(svg_path, encoding="utf-8") as f:
+        svg_text = f.read()
+
+    warnings: list[str] = []
+    op_hits = 0
+    for m in re.finditer(r'(?:fill-opacity|stroke-opacity|\bopacity)\s*=\s*"([^"]+)"', svg_text):
+        try:
+            if float(m.group(1).strip()) < 0.999:
+                op_hits += 1
+        except ValueError:
+            pass
+    for m in re.finditer(r"(?:fill-opacity|stroke-opacity|\bopacity)\s*:\s*([0-9.]+)", svg_text):
+        try:
+            if float(m.group(1)) < 0.999:
+                op_hits += 1
+        except ValueError:
+            pass
+    if op_hits:
+        warnings.append(
+            f"SVG contains {op_hits} opacity attribute(s) < 1.0 (use pre-blended opaque hex colors for PDF/X-1a)."
+        )
+
+    rgba_hits = 0
+    for m in re.finditer(r"rgba\(\s*\d+\s*,\s*\d+\s*,\s*\d+\s*,\s*([0-9.]+)\s*\)", svg_text):
+        try:
+            if float(m.group(1)) < 0.999:
+                rgba_hits += 1
+        except ValueError:
+            pass
+    if rgba_hits:
+        warnings.append(f"SVG contains {rgba_hits} semi-transparent rgba(...) color(s).")
+
+    if re.search(r"<mask\b", svg_text):
+        warnings.append("SVG contains a <mask> element (use vector <clipPath> or pre-composited RGB PNG instead).")
+
+    svg_dir = os.path.dirname(os.path.abspath(svg_path))
+    alpha_images = 0
+    try:
+        from PIL import Image
+
+        for m in re.finditer(r"<image\b[^>]*>", svg_text):
+            tag = m.group(0)
+            href_m = re.search(r'(?:xlink:)?href="([^"]+)"', tag)
+            if not href_m:
+                continue
+            href = href_m.group(1).strip()
+            try:
+                if href.startswith("data:image/") and ";base64," in href:
+                    raw = base64.b64decode(href.split(";base64,", 1)[1])
+                    im = Image.open(io.BytesIO(raw))
+                elif not href.startswith(("http://", "https://", "data:")):
+                    img_path = href if os.path.isabs(href) else os.path.join(svg_dir, href)
+                    if not os.path.isfile(img_path):
+                        continue
+                    im = Image.open(img_path)
+                else:
+                    continue
+                if "A" in im.getbands() and im.getchannel("A").getextrema()[0] < 255:
+                    alpha_images += 1
+            except Exception:
+                continue
+    except ImportError:
+        pass
+    if alpha_images:
+        warnings.append(
+            f"SVG embeds {alpha_images} RGBA <image> element(s) with alpha transparency "
+            "(pre-composite onto opaque RGB PNG before PDF/X-1a export)."
+        )
+    return warnings
+
+
+def _inspect_page_vector_retention(page: pikepdf.Page, raw_stream: bytes) -> tuple[int, int, int]:
+    """Return (image_xobject_count, total_stream_bytes, vector_path_op_count) across page and Form XObjects."""
+    res = page.get("/Resources", pikepdf.Dictionary())
+    xobjs = res.get("/XObject", pikepdf.Dictionary())
+    image_count = 0
+    streams: list[bytes] = [raw_stream]
+
+    for xo_val in xobjs.values():
+        if not isinstance(xo_val, pikepdf.Stream):
+            continue
+        subtype = str(xo_val.get("/Subtype", ""))
+        if subtype == "/Image":
+            image_count += 1
+        elif subtype == "/Form":
+            with contextlib.suppress(Exception):
+                streams.append(xo_val.read_bytes())
+            sub_res = xo_val.get("/Resources", pikepdf.Dictionary())
+            sub_xobjs = sub_res.get("/XObject", pikepdf.Dictionary())
+            for sub_val in sub_xobjs.values():
+                if isinstance(sub_val, pikepdf.Stream) and str(sub_val.get("/Subtype", "")) == "/Image":
+                    image_count += 1
+
+    combined = b"\n".join(streams)
+    vector_ops = len(re.findall(rb"(?:^|[\s\]])(?:m|l|c|v|y)(?:$|[\s\[/])", combined))
+    return image_count, len(combined), vector_ops
+
+
+def preflight_check(pdf_path: str, expect_vector: bool = False) -> None:
+    """Verify PDF/X-1a print readiness: PDF <=1.3, OutputIntents, 0 fonts, 0 RGB, no SMask, vector retention."""
     issues: list[str] = []
     warnings: list[str] = []
     with pikepdf.open(pdf_path) as pdf:
@@ -907,6 +1021,14 @@ def preflight_check(pdf_path: str) -> None:
                 raw_stream = b"".join(s.read_bytes() for s in streams)
             if b"DeviceRGB" in raw_stream or b" rg\n" in raw_stream or b" RG\n" in raw_stream:
                 issues.append(f"Page {idx}: DeviceRGB operator found in content stream")
+            if expect_vector:
+                img_cnt, stream_bytes, vec_ops = _inspect_page_vector_retention(page, raw_stream)
+                if img_cnt >= 1 and stream_bytes < 1024 and vec_ops <= 24:
+                    issues.append(
+                        f"Page {idx}: Vector SVG was rasterized during PDF/X-1a export "
+                        f"({stream_bytes} B content stream, {vec_ops} vector ops, {img_cnt} /Image XObject(s); "
+                        "likely caused by opacity or RGBA transparency). Remove opacity/alpha channels and retry."
+                    )
             # Lightweight vector TAC (>320%) and hairline (<0.25pt) warnings
             max_tac = max(
                 (
@@ -1002,6 +1124,12 @@ def main() -> None:
         action="append",
         default=[],
         help="Explicit protected CIS/Logo box as x,y,w,h[:label] (repeatable)",
+    )
+    parser.add_argument(
+        "--ignore-region",
+        action="append",
+        default=[],
+        help="Explicit source-pixel exclusion box as x,y,w,h[:label] (e.g. removed AI watermark corner; repeatable)",
     )
     parser.add_argument(
         "--audit-out",
@@ -1104,6 +1232,8 @@ def main() -> None:
                 scale_factor=scale_factor,
             )
         else:
+            for warn in check_svg_transparency(args.input_file):
+                print(f"[Transparency WARN] {warn}", file=sys.stderr)
             w_mm, h_mm = parse_svg_mm(args.input_file)
             svg_to_rgb_pdf(args.input_file, rgb_pdf, w_mm, h_mm)
 
@@ -1117,7 +1247,7 @@ def main() -> None:
             icc_path=icc,
             scale_factor=scale_factor,
         )
-        preflight_check(final_output)
+        preflight_check(final_output, expect_vector=not is_raster)
         print(f"Exported CMYK PDF/X-1a: {final_output} (ICC: {os.path.basename(icc)})")
 
         if args.source_image:
@@ -1131,6 +1261,7 @@ def main() -> None:
                 protect_manifest=args.protect_manifest,
                 protect_regions=args.protect_region,
                 ignore_diecut=bool(args.die_cut_mm and args.die_cut_mm > 0),
+                ignore_regions=args.ignore_region,
                 audit_out=audit_path,
             )
             for line in verify_print.format_verification_report(vp_res):

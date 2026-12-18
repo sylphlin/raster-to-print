@@ -14,7 +14,7 @@ import cv2
 import numpy as np
 import pikepdf
 import resvg_py
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFilter
 
 SCRIPTS_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "skills", "raster-to-print", "scripts"))
 if SCRIPTS_DIR not in sys.path:
@@ -1357,6 +1357,230 @@ class TestUnifiedPrintVerification(unittest.TestCase):
                 )
                 self.assertTrue(bool(pdf_res["passed"]), f"Unexpected PDF verify issues: {pdf_res['issues']}")
                 self.assertTrue(os.path.isfile(pdf_audit))
+
+
+class TestPrepressHardeningAndMultiscript(unittest.TestCase):
+    """Verify PDF vector preflight, multi-script cmap fallback, ICC warnings, speckle filter, and P95Color."""
+
+    def test_svg_transparency_precheck_and_vector_retention_preflight_fail(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            alpha_png = os.path.join(tmp, "feathered.png")
+            im = Image.new("RGBA", (32, 32), (40, 80, 120, 128))
+            im.save(alpha_png)
+
+            bad_svg = os.path.join(tmp, "bad.svg")
+            with open(bad_svg, "w", encoding="utf-8") as f:
+                f.write(
+                    '<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100">'
+                    '<g opacity="0.65"><rect width="100" height="100" fill="#112233"/></g>'
+                    f'<image href="{alpha_png}" x="10" y="10" width="32" height="32"/>'
+                    "</svg>"
+                )
+            warns = export_cmyk_pdf.check_svg_transparency(bad_svg)
+            self.assertTrue(any("opacity" in w for w in warns))
+            self.assertTrue(any("RGBA" in w for w in warns))
+
+            clean_svg = os.path.join(tmp, "clean.svg")
+            with open(clean_svg, "w", encoding="utf-8") as f:
+                f.write(
+                    '<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100">'
+                    '<rect width="100" height="100" fill="#112233"/>'
+                    "</svg>"
+                )
+            self.assertEqual(export_cmyk_pdf.check_svg_transparency(clean_svg), [])
+
+            # Build a simulated rasterized PDF (single full-page /Image XObject + tiny 59-byte stream)
+            icc_path = os.path.join(tmp, "JapanColor2001Coated.icc")
+            with open(icc_path, "wb") as f:
+                f.write(b"FAKEICC" * 32)
+            rast_pdf = os.path.join(tmp, "rasterized.pdf")
+            with pikepdf.Pdf.new() as pdf:
+                page = pdf.add_blank_page(page_size=(300, 300))
+                im_stream = pdf.make_stream(b"\x00\x00\x00\xff" * 4)
+                im_stream["/Type"] = pikepdf.Name("/XObject")
+                im_stream["/Subtype"] = pikepdf.Name("/Image")
+                im_stream["/Width"] = 2
+                im_stream["/Height"] = 2
+                im_stream["/ColorSpace"] = pikepdf.Name("/DeviceCMYK")
+                im_stream["/BitsPerComponent"] = 8
+                page["/Resources"] = pikepdf.Dictionary({"/XObject": pikepdf.Dictionary({"/R7": im_stream})})
+                page["/Contents"] = pdf.make_stream(b"q 300 0 0 300 0 0 cm /R7 Do Q\n")
+                pdf.save(rast_pdf, min_version="1.3", object_stream_mode=pikepdf.ObjectStreamMode.disable)
+            export_cmyk_pdf.finalize_cmyk_pdf(rast_pdf, 100.0, 100.0, 3.0, crop_marks=False, icc_path=icc_path)
+
+            # Track B raster input passes (expect_vector=False), but Track A/C SVG input MUST FAIL (expect_vector=True)
+            export_cmyk_pdf.preflight_check(rast_pdf, expect_vector=False)
+            with self.assertRaises(SystemExit) as ctx:
+                export_cmyk_pdf.preflight_check(rast_pdf, expect_vector=True)
+            self.assertIn("rasterized", str(ctx.exception).lower())
+
+            # A real vector PDF with substantial vector path ops passes expect_vector=True
+            vec_pdf = os.path.join(tmp, "vector.pdf")
+            with pikepdf.Pdf.new() as pdf:
+                page = pdf.add_blank_page(page_size=(300, 300))
+                vec_ops = b"0 0 0 1 k\n" + (b"10 10 m 50 10 l 50 50 l 10 50 l f\n" * 40)
+                page["/Contents"] = pdf.make_stream(vec_ops)
+                pdf.save(vec_pdf, min_version="1.3", object_stream_mode=pikepdf.ObjectStreamMode.disable)
+            export_cmyk_pdf.finalize_cmyk_pdf(vec_pdf, 100.0, 100.0, 3.0, crop_marks=False, icc_path=icc_path)
+            export_cmyk_pdf.preflight_check(vec_pdf, expect_vector=True)
+
+    def test_mixed_multiscript_cjk_latin_symbol_fallback_and_notdef_gate(self) -> None:
+        # 1. Traditional Chinese with middle dot '・' (U+30FB) must stay 'tc', NOT 'ja'
+        tc_dot_cps = outline_svg_text.extract_non_ascii_chars("<svg><text>高效點陣處理・實體印刷轉換</text></svg>")
+        self.assertEqual(outline_svg_text.detect_cjk_script(tc_dot_cps), "tc")
+
+        # 2. Target CJK script is preferred over cached SC when TC/JP/KR exists
+        candidates = [
+            "/cache/NotoSansCJKsc-Regular.otf",
+            "/cache/NotoSansCJKtc-Regular.otf",
+            "/cache/NotoSansCJKtc-Bold.otf",
+            "/cache/NotoSansCJKjp-Regular.otf",
+            "/cache/NotoSansCJKkr-Regular.otf",
+            "/usr/share/fonts/Roboto-Regular.ttf",
+        ]
+
+        def fake_cov(path: str, _cps: set[int]) -> float:
+            return 1.0 if "NotoSansCJK" in path else 0.0
+
+        with mock.patch.object(outline_svg_text, "font_coverage_ratio", side_effect=fake_cov):
+            cr, cb, _, _ = outline_svg_text.resolve_fonts_for_svg(
+                "<svg><text>實體印刷轉換</text></svg>", candidates=candidates, cjk_variant="tc"
+            )
+            self.assertEqual(cr, "/cache/NotoSansCJKtc-Regular.otf")
+            self.assertEqual(cb, "/cache/NotoSansCJKtc-Bold.otf")
+
+            jp_r, _, _, _ = outline_svg_text.resolve_fonts_for_svg(
+                "<svg><text>印刷</text></svg>", candidates=candidates, cjk_variant="jp"
+            )
+            self.assertEqual(jp_r, "/cache/NotoSansCJKjp-Regular.otf")
+
+            kr_r, _, _, _ = outline_svg_text.resolve_fonts_for_svg(
+                "<svg><text>印刷</text></svg>", candidates=candidates, cjk_variant="kr"
+            )
+            self.assertEqual(kr_r, "/cache/NotoSansCJKkr-Regular.otf")
+
+        # 3. Per-run mixed Latin/CJK split + .notdef hard FAIL gate with real local fonts
+        sys_fonts = outline_svg_text.collect_font_files()
+        latin = outline_svg_text.find_system_font(sys_fonts, outline_svg_text.PREFERRED_LATIN_PATTERNS)
+        if not latin:
+            self.skipTest("No local Latin font available")
+
+        cjk = outline_svg_text.find_system_font(
+            sys_fonts,
+            outline_svg_text.get_cjk_patterns("tc", bold=False, include_other_scripts=True),
+            require_cjk=True,
+            script="tc",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            if cjk and cjk != latin:
+                mixed_in = os.path.join(tmp, "mixed.svg")
+                mixed_out = os.path.join(tmp, "mixed_out.svg")
+                with open(mixed_in, "w", encoding="utf-8") as f:
+                    f.write(
+                        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 120">'
+                        '<text x="20" y="80" font-family="Roboto, sans-serif" font-size="36">'
+                        "高效點陣處理 | Fast Raster ▪</text></svg>"
+                    )
+                outline_svg_text.outline_svg(mixed_in, mixed_out, cjk, cjk, latin, latin)
+                with open(mixed_out, encoding="utf-8") as f:
+                    out_svg = f.read()
+                self.assertNotIn("<text", out_svg)
+                self.assertIn("<path", out_svg)
+
+            # Unmapped Private Use Area glyph U+E999 must trigger [Outline FAIL] (.notdef)
+            bad_in = os.path.join(tmp, "missing_glyph.svg")
+            bad_out = os.path.join(tmp, "missing_glyph_out.svg")
+            with open(bad_in, "w", encoding="utf-8") as f:
+                f.write(
+                    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 100">'
+                    '<text x="20" y="60" font-size="32">Test \ue999 Glyph</text></svg>'
+                )
+            with self.assertRaises(SystemExit) as ctx:
+                outline_svg_text.outline_svg(bad_in, bad_out, latin, latin, latin, latin, system_candidates=[])
+            self.assertIn("[Outline FAIL]", str(ctx.exception))
+            self.assertIn("U+E999", str(ctx.exception))
+
+    def test_icc_region_cross_fallback_emits_warn(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fogra = os.path.join(tmp, "FOGRA39L_coated.icc")
+            with open(fogra, "wb") as f:
+                f.write(b"FAKEFOGRA")
+            err_buf = io.StringIO()
+            with contextlib.redirect_stderr(err_buf):
+                found = export_cmyk_pdf.find_icc_profile(None, "asia", search_dirs=[tmp], gs_icc_globs=[])
+            self.assertEqual(found, fogra)
+            self.assertIn("[ICC Fallback WARN]", err_buf.getvalue())
+            self.assertIn("FOGRA39L_coated.icc", err_buf.getvalue())
+
+    def test_trace_border_speckle_filter_and_cv2_free_protect_manifest(self) -> None:
+        # Tiny border-touching noise fleck should be stripped while main center icon stays intact
+        mask = np.zeros((100, 100), dtype=bool)
+        mask[30:70, 30:70] = True
+        mask[0:4, 0:4] = True  # 16 px corner speckle touching top-left border
+        cleaned = trace_region._clean_stray_border_speckles(mask, scale=1, max_colors=2)
+        self.assertFalse(bool(cleaned[0:4, 0:4].any()))
+        self.assertTrue(bool(cleaned[30:70, 30:70].all()))
+
+        # Background-matching hex fill path should be dropped
+        bg_rgb = np.array([15.0, 23.0, 42.0], dtype=np.float32)  # #0f172a
+        paths = [
+            '<path d="M0 0 L10 0 L10 10 Z" fill="#10182b"/>',
+            '<path d="M20 20 L40 20 L40 40 Z" fill="#ffffff"/>',
+        ]
+        filtered = trace_region._filter_bg_fill_paths(paths, bg_rgb, bg_threshold=8.0)
+        self.assertEqual(len(filtered), 1)
+        self.assertIn("#ffffff", filtered[0])
+
+        # _register_protected_region writes valid manifest JSON without importing verify_print/cv2
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest = os.path.join(tmp, "protected.json")
+            trace_region._register_protected_region(manifest, "brand-mark", (10, 20, 120, 60), mode="vtracer")
+            with open(manifest, encoding="utf-8") as f:
+                data = json.load(f)
+            self.assertEqual(len(data["regions"]), 1)
+            self.assertEqual(data["regions"][0]["bbox"], [10, 20, 120, 60])
+
+    def test_verify_print_core_p95_color_calibration_and_ignore_region(self) -> None:
+        # 1. Crisp solid-color vector icon vs slightly soft-antialiased source passes P95Color via interior core
+        sharp_icon = Image.new("RGB", (200, 200), (15, 23, 42))
+        d = ImageDraw.Draw(sharp_icon)
+        d.rounded_rectangle((40, 40, 160, 160), radius=14, outline=(245, 248, 255), width=12)
+        d.line((75, 100, 95, 120, 130, 80), fill=(56, 189, 248), width=10)
+        soft_src = sharp_icon.filter(ImageFilter.GaussianBlur(radius=0.8))
+
+        reg = {"id": "ui-icon", "bbox": [25, 25, 150, 150]}
+        res_sharp = verify_print.evaluate_protected_region(soft_src, sharp_icon, reg, verify_print.PROFILES["svg"])
+        self.assertTrue(bool(res_sharp["passed"]), f"Sharp vector icon should pass core P95Color: {res_sharp}")
+
+        # Crushing the cyan check to dark gray must STILL fail palette/color checks
+        bad_color_icon = Image.new("RGB", (200, 200), (15, 23, 42))
+        d_bad = ImageDraw.Draw(bad_color_icon)
+        d_bad.rounded_rectangle((40, 40, 160, 160), radius=14, outline=(245, 248, 255), width=12)
+        d_bad.line((75, 100, 95, 120, 130, 80), fill=(35, 40, 48), width=10)
+        res_bad = verify_print.evaluate_protected_region(soft_src, bad_color_icon, reg, verify_print.PROFILES["svg"])
+        self.assertFalse(bool(res_bad["passed"]))
+
+        # 2. Removing an AI watermark corner fails by default, but passes when excluded via ignore_regions
+        src_wm = Image.new("RGB", (320, 320), (245, 247, 250))
+        d_src = ImageDraw.Draw(src_wm)
+        d_src.rectangle((40, 40, 220, 180), fill=(30, 64, 175))
+        d_src.rectangle((260, 260, 305, 305), fill=(220, 38, 38))  # corner watermark
+
+        clean_no_wm = Image.new("RGB", (320, 320), (245, 247, 250))
+        ImageDraw.Draw(clean_no_wm).rectangle((40, 40, 220, 180), fill=(30, 64, 175))
+
+        res_default = verify_print.verify_rendered_pair(src_wm, clean_no_wm, profile="svg", check_qr=False)
+        self.assertFalse(bool(res_default["passed"]))
+        self.assertGreater(len(res_default["fine_grid"]["omissions"]), 0)
+
+        res_ignored = verify_print.verify_rendered_pair(
+            src_wm,
+            clean_no_wm,
+            profile="svg",
+            ignore_regions=[(250, 250, 65, 65)],
+            check_qr=False,
+        )
+        self.assertTrue(bool(res_ignored["passed"]), f"Ignored watermark should pass: {res_ignored['issues']}")
 
 
 if __name__ == "__main__":

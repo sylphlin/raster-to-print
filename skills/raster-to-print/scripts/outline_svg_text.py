@@ -8,6 +8,7 @@ import glob
 import html
 import os
 import re
+import unicodedata
 import urllib.request
 
 import uharfbuzz as hb
@@ -131,10 +132,43 @@ PREFERRED_LATIN_SERIF_BOLD_PATTERNS = [
 
 # Script-specific marker sets for CJK font selection (mutually exclusive TC vs SC forms)
 TC_MARKERS = set(
-    "體臺灣國會與為這來時點經發業對開學關門問間車電語說讀買賣讓給從進運選還畫圖書寫廣應實線網設製產質標準機構數據訊號"
+    "體臺灣國會與為這來時點經發業對開學關門問間車電語說讀買賣讓給從進運選還畫圖書寫廣應實線網設製產質標準機構數據訊號轉換處無專業藝術區際優勢頭條樣顏動顯紙張節"
 )
 SC_MARKERS = set(
-    "体湾国会与为这来时点经发业对开学习关门问间车电语说读买卖让给从进运选还画图书写广应实线网设产质标准机构数据讯号简"
+    "体湾国会与为这来时点经发业对开学习关门问间车电语说读买卖让给从进运选还画图书写广应实线网设产质标准机构数据讯号简转换处无专业艺术区际优势头条样颜动显纸张节"
+)
+
+CJK_VARIANT_ALIASES = {
+    "auto": "auto",
+    "sc": "sc",
+    "zh-cn": "sc",
+    "zh-hans": "sc",
+    "tc": "tc",
+    "tw": "tc",
+    "hk": "tc",
+    "zh-tw": "tc",
+    "zh-hk": "tc",
+    "zh-hant": "tc",
+    "jp": "ja",
+    "ja": "ja",
+    "ja-jp": "ja",
+    "kr": "ko",
+    "ko": "ko",
+    "ko-kr": "ko",
+}
+
+FALLBACK_SYSTEM_FONT_PREFS = (
+    "dejavusans",
+    "notosans",
+    "liberationsans",
+    "arial unicode",
+    "freesans",
+    "notosanssymbols",
+    "notosanscjk",
+    "pingfang",
+    "hiragino",
+    "applesdgothicneo",
+    "arial",
 )
 
 SCRIPT_PROBE_CHARS = {
@@ -219,11 +253,30 @@ def filter_cjk_codepoints(codepoints: set[int]) -> set[int]:
     return out
 
 
+def normalize_cjk_variant(variant: str | None) -> str:
+    """Normalize CLI or XML lang CJK variant tag into 'auto', 'sc', 'tc', 'ja', or 'ko'."""
+    if not variant:
+        return "auto"
+    key = variant.strip().lower().replace("_", "-")
+    if key in CJK_VARIANT_ALIASES:
+        return CJK_VARIANT_ALIASES[key]
+    if key.startswith("zh-hant") or key.startswith("zh-tw") or key.startswith("zh-hk"):
+        return "tc"
+    if key.startswith("zh-hans") or key.startswith("zh-cn") or key.startswith("zh-sg"):
+        return "sc"
+    if key.startswith("ja"):
+        return "ja"
+    if key.startswith("ko"):
+        return "ko"
+    return "auto"
+
+
 def detect_cjk_script(codepoints: set[int]) -> str:
     """Detect primary CJK script ('ko', 'ja', 'tc', or 'sc') from codepoints."""
     if any(0xAC00 <= cp <= 0xD7AF or 0x1100 <= cp <= 0x11FF or 0x3130 <= cp <= 0x318F for cp in codepoints):
         return "ko"
-    if any(0x3040 <= cp <= 0x30FF or 0xFF65 <= cp <= 0xFF9F for cp in codepoints):
+    # Match Hiragana and Katakana letters only; exclude U+30FB ('・') and U+30FC ('ー') used in TC/SC copy
+    if any(0x3041 <= cp <= 0x3096 or 0x30A1 <= cp <= 0x30FA or 0xFF66 <= cp <= 0xFF9F for cp in codepoints):
         return "ja"
     tc_hits = sum(1 for cp in codepoints if chr(cp) in TC_MARKERS)
     sc_hits = sum(1 for cp in codepoints if chr(cp) in SC_MARKERS)
@@ -232,7 +285,24 @@ def detect_cjk_script(codepoints: set[int]) -> str:
     return "sc"
 
 
-def get_cjk_patterns(script: str, bold: bool = False, style: str = "sans") -> list[str]:
+def detect_present_cjk_scripts(codepoints: set[int], primary_script: str) -> set[str]:
+    """Return all distinct CJK scripts present in codepoints (supports multilingual ko/ja/tc/sc posters)."""
+    scripts: set[str] = set()
+    if any(0xAC00 <= cp <= 0xD7AF or 0x1100 <= cp <= 0x11FF or 0x3130 <= cp <= 0x318F for cp in codepoints):
+        scripts.add("ko")
+    if any(0x3041 <= cp <= 0x3096 or 0x30A1 <= cp <= 0x30FA or 0xFF66 <= cp <= 0xFF9F for cp in codepoints):
+        scripts.add("ja")
+    if any(0x3400 <= cp <= 0x4DBF or 0x4E00 <= cp <= 0x9FFF or 0xF900 <= cp <= 0xFAFF for cp in codepoints):
+        scripts.add(primary_script)
+    return scripts
+
+
+def get_cjk_patterns(
+    script: str,
+    bold: bool = False,
+    style: str = "sans",
+    include_other_scripts: bool = True,
+) -> list[str]:
     """Return ordered font filename prefixes for the target CJK script, weight, and style (sans/serif)."""
     weight = "Bold" if bold else "Regular"
     if style == "serif":
@@ -244,17 +314,23 @@ def get_cjk_patterns(script: str, bold: bool = False, style: str = "sans") -> li
         }
         noto_tag, sans_tag, locals_list = serif_spec.get(script, serif_spec["sc"])
         other_tags = [t for t in ("sc", "tc", "jp", "kr") if t != noto_tag]
-        return [
+        pats = [
             f"NotoSerifCJK{noto_tag}-{weight}",
-            f"NotoSerifCJK-{weight}",
             f"NotoSerif{sans_tag}-{weight}",
             f"SourceHanSerif{sans_tag}-{weight}",
-            *[f"NotoSerifCJK{t}-{weight}" for t in other_tags],
             *locals_list,
             f"NotoSerifCJK{noto_tag}",
-            "NotoSerifCJK",
-            "SourceHanSerif",
         ]
+        if include_other_scripts:
+            pats.extend(
+                [
+                    f"NotoSerifCJK-{weight}",
+                    *[f"NotoSerifCJK{t}-{weight}" for t in other_tags],
+                    "NotoSerifCJK",
+                    "SourceHanSerif",
+                ]
+            )
+        return pats
 
     spec = {
         "sc": ("sc", "SC", "SC", ["SourceHanSansCN", "PingFang", "Hiragino Sans GB", "WenQuanYi"]),
@@ -264,19 +340,25 @@ def get_cjk_patterns(script: str, bold: bool = False, style: str = "sans") -> li
     }
     noto_tag, sans_tag, source_tag, locals_list = spec.get(script, spec["sc"])
     other_tags = [t for t in ("sc", "tc", "jp", "kr") if t != noto_tag]
-    return [
+    pats = [
         f"NotoSansCJK{noto_tag}-{weight}",
-        f"NotoSansCJK-{weight}",
         f"NotoSans{sans_tag}-{weight}",
         f"SourceHanSans{source_tag}-{weight}",
-        *[f"NotoSansCJK{t}-{weight}" for t in other_tags],
         *locals_list,
         f"NotoSansCJK{noto_tag}",
-        "NotoSansCJK",
         f"NotoSans{sans_tag}",
-        "SourceHanSans",
-        "Arial Unicode",
     ]
+    if include_other_scripts:
+        pats.extend(
+            [
+                f"NotoSansCJK-{weight}",
+                *[f"NotoSansCJK{t}-{weight}" for t in other_tags],
+                "NotoSansCJK",
+                "SourceHanSans",
+                "Arial Unicode",
+            ]
+        )
+    return pats
 
 
 def collect_font_files_in_dir(root: str) -> list[str]:
@@ -353,6 +435,7 @@ def find_system_font(
     required_codepoints: set[int] | None = None,
     script: str = "sc",
     want_bold: bool = False,
+    allow_any_fallback: bool = True,
 ) -> str | None:
     """Find the best matching non-italic, non-symbol font from pre-scanned candidates."""
 
@@ -375,6 +458,9 @@ def find_system_font(
                     continue
                 if os.path.basename(path).lower().startswith(pat_low) and _matches_coverage(path):
                     return path
+
+    if not allow_any_fallback:
+        return None
 
     if require_cjk:
         for allow_bold_name in (False, True) if not want_bold else (True,):
@@ -411,6 +497,126 @@ def _pick_from_brand_dir(
     return None
 
 
+def resolve_cjk_font_pair(
+    script: str,
+    candidates: list[str],
+    brand_files: list[str],
+    required_codepoints: set[int] | None,
+    font_style: str = "sans",
+    allow_download: bool = True,
+) -> tuple[str | None, str | None]:
+    """Resolve (regular, bold) CJK fonts prioritizing exact script variant and cache before cross-script fallback."""
+    cjk_reg = _pick_from_brand_dir(brand_files, True, required_codepoints, script, want_bold=False)
+    cjk_bold = _pick_from_brand_dir(brand_files, True, required_codepoints, script, want_bold=True)
+    if cjk_reg:
+        return cjk_reg, cjk_bold or cjk_reg
+
+    # Pass 1: exact target-script patterns (prevents cached NotoSansCJKsc from hijacking tc/ja/ko)
+    exact_reg_pats = get_cjk_patterns(script, bold=False, style=font_style, include_other_scripts=False)
+    exact_bold_pats = get_cjk_patterns(script, bold=True, style=font_style, include_other_scripts=False)
+    cjk_reg = find_system_font(
+        candidates,
+        exact_reg_pats,
+        require_cjk=True,
+        required_codepoints=required_codepoints,
+        script=script,
+        want_bold=False,
+        allow_any_fallback=False,
+    )
+    cjk_bold = find_system_font(
+        candidates,
+        exact_bold_pats,
+        require_cjk=True,
+        required_codepoints=required_codepoints,
+        script=script,
+        want_bold=True,
+        allow_any_fallback=False,
+    )
+    if cjk_reg:
+        return cjk_reg, cjk_bold or cjk_reg
+
+    # Pass 2: download the exact Noto CJK variant if online/allowed before settling for another CJK variant
+    if allow_download and required_codepoints:
+        dl_reg, dl_bold = ensure_cached_noto_cjk(script=script, style=font_style)
+        if not dl_reg and font_style == "serif":
+            dl_reg, dl_bold = ensure_cached_noto_cjk(script=script, style="sans")
+        if dl_reg:
+            return dl_reg, dl_bold or dl_reg
+
+    # Pass 3: cross-script fallback (offline or custom local CJK font)
+    all_reg_pats = get_cjk_patterns(script, bold=False, style=font_style, include_other_scripts=True)
+    all_bold_pats = get_cjk_patterns(script, bold=True, style=font_style, include_other_scripts=True)
+    cjk_reg = find_system_font(
+        candidates,
+        all_reg_pats,
+        require_cjk=True,
+        required_codepoints=required_codepoints,
+        script=script,
+        want_bold=False,
+        allow_any_fallback=True,
+    )
+    cjk_bold = (
+        find_system_font(
+            candidates,
+            all_bold_pats,
+            require_cjk=True,
+            required_codepoints=required_codepoints,
+            script=script,
+            want_bold=True,
+            allow_any_fallback=True,
+        )
+        or cjk_reg
+    )
+    if cjk_reg and required_codepoints:
+        print(
+            f"[Font Notice] Exact CJK '{script}' font unavailable locally; using fallback {os.path.basename(cjk_reg)}."
+        )
+    return cjk_reg, cjk_bold
+
+
+def resolve_extra_script_fonts(
+    raw_svg: str,
+    primary_cjk_pair: tuple[str, str],
+    candidates: list[str] | None = None,
+    font_dir: str | None = None,
+    font_style: str = "sans",
+    cjk_variant: str = "auto",
+) -> dict[str, tuple[str, str]]:
+    """Resolve per-script CJK font pairs when an SVG mixes multiple CJK scripts (e.g. TC + JA + KO)."""
+    non_ascii = extract_non_ascii_chars(raw_svg)
+    cjk_cps = filter_cjk_codepoints(non_ascii)
+    norm_var = normalize_cjk_variant(cjk_variant)
+    primary_script = norm_var if norm_var != "auto" else (detect_cjk_script(cjk_cps) if cjk_cps else "sc")
+
+    present = detect_present_cjk_scripts(cjk_cps, primary_script)
+    # Also honor explicit lang/xml:lang attributes inside <text> / <tspan>
+    for m in re.finditer(r'(?:xml:)?lang="([^"]+)"', raw_svg):
+        lang_script = normalize_cjk_variant(m.group(1))
+        if lang_script != "auto":
+            present.add(lang_script)
+
+    script_fonts: dict[str, tuple[str, str]] = {primary_script: primary_cjk_pair}
+    extra_scripts = sorted(s for s in present if s != primary_script)
+    if not extra_scripts:
+        return script_fonts
+
+    allow_download = candidates is None
+    cand_list = candidates if candidates is not None else collect_font_files()
+    brand_files = collect_font_files_in_dir(font_dir) if font_dir else []
+    for sc in extra_scripts:
+        reg, bold = resolve_cjk_font_pair(
+            sc,
+            cand_list,
+            brand_files,
+            required_codepoints={ord(ch) for ch in SCRIPT_PROBE_CHARS.get(sc, SCRIPT_PROBE_CHARS["sc"])},
+            font_style=font_style,
+            allow_download=allow_download,
+        )
+        if reg:
+            script_fonts[sc] = (reg, bold or reg)
+    return script_fonts
+
+
 def resolve_fonts_for_svg(
     raw_svg: str,
     explicit_cjk: str | None = None,
@@ -418,13 +624,16 @@ def resolve_fonts_for_svg(
     candidates: list[str] | None = None,
     font_dir: str | None = None,
     font_style: str = "sans",
+    cjk_variant: str = "auto",
 ) -> tuple[str, str, str, str]:
     """Resolve (cjk_reg, cjk_bold, latin_reg, latin_bold) using brand font_dir and SVG text coverage."""
     non_ascii = extract_non_ascii_chars(raw_svg)
     cjk_cps = filter_cjk_codepoints(non_ascii)
-    script = detect_cjk_script(cjk_cps) if cjk_cps else "sc"
+    norm_var = normalize_cjk_variant(cjk_variant)
+    script = norm_var if norm_var != "auto" else (detect_cjk_script(cjk_cps) if cjk_cps else "sc")
 
     brand_files = collect_font_files_in_dir(font_dir) if font_dir else []
+    allow_download = candidates is None
     if candidates is None:
         candidates = [] if (explicit_cjk and explicit_latin) else collect_font_files()
 
@@ -447,28 +656,14 @@ def resolve_fonts_for_svg(
         cjk_reg = explicit_cjk
         cjk_bold = explicit_cjk
     else:
-        reg_pats = get_cjk_patterns(script, bold=False, style=font_style)
-        bold_pats = get_cjk_patterns(script, bold=True, style=font_style)
-        cjk_reg = _pick_from_brand_dir(brand_files, True, cjk_cps or None, script, want_bold=False) or find_system_font(
-            candidates, reg_pats, require_cjk=True, required_codepoints=cjk_cps or None, script=script, want_bold=False
+        cjk_reg, cjk_bold = resolve_cjk_font_pair(
+            script,
+            candidates,
+            brand_files,
+            required_codepoints=cjk_cps or None,
+            font_style=font_style,
+            allow_download=allow_download and bool(cjk_cps),
         )
-        cjk_bold = (
-            _pick_from_brand_dir(brand_files, True, cjk_cps or None, script, want_bold=True)
-            or find_system_font(
-                candidates,
-                bold_pats,
-                require_cjk=True,
-                required_codepoints=cjk_cps or None,
-                script=script,
-                want_bold=True,
-            )
-            or cjk_reg
-        )
-        if not cjk_reg and cjk_cps:
-            cjk_reg, cjk_bold = ensure_cached_noto_cjk(script=script, style=font_style)
-        if not cjk_reg and cjk_cps and font_style == "serif":
-            # Fall back to sans CJK if serif download/system lookup failed
-            cjk_reg, cjk_bold = ensure_cached_noto_cjk(script=script, style="sans")
         if not cjk_reg and not cjk_cps:
             cjk_reg = latin_reg
             cjk_bold = latin_bold or latin_reg
@@ -533,17 +728,70 @@ def find_face_index(path: str, target_weight: int | bool) -> int:
     return best_idx
 
 
-class FontLoader:
-    """Cache loaded TTFont and HarfBuzz fonts by (path, face_index) with 4-weight sibling lookup."""
+def _classify_char_script(ch: str) -> str:
+    """Classify a Unicode character into 'ko', 'ja', 'cjk', 'latin', or 'other' for font routing."""
+    cp = ord(ch)
+    if 0xAC00 <= cp <= 0xD7AF or 0x1100 <= cp <= 0x11FF or 0x3130 <= cp <= 0x318F:
+        return "ko"
+    if 0x3041 <= cp <= 0x3096 or 0x30A1 <= cp <= 0x30FA or 0xFF66 <= cp <= 0xFF9F:
+        return "ja"
+    if (
+        0x2E80 <= cp <= 0x303F
+        or 0x30FB <= cp <= 0x30FF
+        or 0x3400 <= cp <= 0x4DBF
+        or 0x4E00 <= cp <= 0x9FFF
+        or 0xF900 <= cp <= 0xFAFF
+        or 0xFF00 <= cp <= 0xFFEF
+    ):
+        return "cjk"
+    if cp <= 0x024F or 0x1E00 <= cp <= 0x1EFF:
+        return "latin"
+    return "other"
 
-    def __init__(self, cjk_reg: str, cjk_bold: str, latin_reg: str, latin_bold: str) -> None:
+
+def _hint_script_from_family(family_attr: str) -> str | None:
+    """Infer explicit CJK script hint from CSS font-family names when present."""
+    low = family_attr.lower()
+    if any(k in low for k in ("cjkkr", "sans kr", "serif kr", "applesdgothic", "nanum", "malgun", "dotum")):
+        return "ko"
+    if any(k in low for k in ("cjkjp", "sans jp", "serif jp", "hiragino", "yugothic", "yumincho", "ipaex", "meiryo")):
+        return "ja"
+    if any(k in low for k in ("cjktc", "sans tc", "serif tc", "pingfang tc", "sourcehansanstw", "sourcehansanshk")):
+        return "tc"
+    if any(k in low for k in ("cjksc", "sans sc", "serif sc", "pingfang sc", "sourcehansanscn")):
+        return "sc"
+    return None
+
+
+def _is_outline_font(tt: TTFont) -> bool:
+    """Return True if the TTFont contains vector outlines (glyf/CFF/CFF2), excluding bitmap-only emoji fonts."""
+    return "glyf" in tt or "CFF " in tt or "CFF2" in tt
+
+
+class FontLoader:
+    """Cache loaded TTFont and HarfBuzz fonts with multi-script and per-character cmap fallback."""
+
+    def __init__(
+        self,
+        cjk_reg: str,
+        cjk_bold: str,
+        latin_reg: str,
+        latin_bold: str,
+        script_fonts: dict[str, tuple[str, str]] | None = None,
+        system_candidates: list[str] | None = None,
+    ) -> None:
         self.cjk_reg = cjk_reg
         self.cjk_bold = cjk_bold
         self.latin_reg = latin_reg
         self.latin_bold = latin_bold
+        self.script_fonts: dict[str, tuple[str, str]] = dict(script_fonts or {})
+        self._system_candidates: list[str] | None = system_candidates
         self._cache: dict[tuple[str, int], tuple[TTFont, hb.Font]] = {}
+        self._cmap_cache: dict[tuple[str, int], dict[int, str]] = {}
         self._face_map: dict[tuple[str, int], int] = {}
         self._sibling_cache: dict[tuple[str, int], str] = {}
+        self._sys_cmap_cache: dict[str, set[int]] = {}
+        self._fallback_cp_cache: dict[tuple[int, bool], str | None] = {}
 
     def _resolve_weight_sibling(self, base_path: str, target_weight: int) -> str:
         """Check for sibling -Light/-Medium font files in the same folder for non-TTC fonts."""
@@ -581,7 +829,63 @@ class FontLoader:
             face = hb.Face(blob, face_index)
             hb_font = hb.Font(face)
             self._cache[key] = (tt, hb_font)
+            self._cmap_cache[key] = tt.getBestCmap() or {}
         return self._cache[key]
+
+    def has_glyph(self, path: str, target_weight: int, codepoint: int) -> bool:
+        """Return True if the font at path covers codepoint with a non-.notdef vector outline glyph."""
+        tt, _ = self.get(path, target_weight)
+        resolved = self._resolve_weight_sibling(path, target_weight)
+        face_index = self._face_map[(resolved, target_weight)]
+        cmap = self._cmap_cache.get((resolved, face_index), {})
+        gname = cmap.get(codepoint)
+        return bool(gname and gname != ".notdef" and _is_outline_font(tt))
+
+    def _ordered_system_candidates(self, want_bold: bool) -> list[str]:
+        """Return system outline fonts prioritized by preferred fallback names and matching weight."""
+        if self._system_candidates is None:
+            self._system_candidates = collect_font_files()
+
+        def _rank(path: str) -> tuple[int, int, int, str]:
+            name = os.path.basename(path).lower()
+            is_italic = 1 if ("italic" in name or "oblique" in name) else 0
+            is_bold_name = any(b in name for b in BOLD_FILENAME_MARKERS)
+            weight_mismatch = 0 if (is_bold_name == want_bold) else 1
+            pref_idx = len(FALLBACK_SYSTEM_FONT_PREFS)
+            for idx, pref in enumerate(FALLBACK_SYSTEM_FONT_PREFS):
+                if pref in name:
+                    pref_idx = idx
+                    break
+            return (is_italic, pref_idx, weight_mismatch, name)
+
+        eligible = [p for p in self._system_candidates if "emoji" not in os.path.basename(p).lower()]
+        return sorted(eligible, key=_rank)
+
+    def find_fallback_font_for_codepoint(self, codepoint: int, target_weight: int) -> str | None:
+        """Lazily scan local outline-capable system fonts for the first font covering codepoint."""
+        want_bold = target_weight >= 600
+        cache_key = (codepoint, want_bold)
+        if cache_key in self._fallback_cp_cache:
+            return self._fallback_cp_cache[cache_key]
+
+        for path in self._ordered_system_candidates(want_bold):
+            if path not in self._sys_cmap_cache:
+                try:
+                    tt = TTFont(path, fontNumber=0, lazy=True)
+                    if _is_outline_font(tt):
+                        cmap = tt.getBestCmap() or {}
+                        self._sys_cmap_cache[path] = {cp for cp, gn in cmap.items() if gn != ".notdef"}
+                    else:
+                        self._sys_cmap_cache[path] = set()
+                    tt.close()
+                except Exception:
+                    self._sys_cmap_cache[path] = set()
+            if codepoint in self._sys_cmap_cache[path]:
+                self._fallback_cp_cache[cache_key] = path
+                return path
+
+        self._fallback_cp_cache[cache_key] = None
+        return None
 
     def pick_path(self, family_attr: str, target_weight: int | bool) -> str:
         """Select the Latin or CJK font path matching the SVG font-family and weight."""
@@ -591,10 +895,101 @@ class FontLoader:
             return self.latin_bold if want_bold else self.latin_reg
         return self.cjk_bold if want_bold else self.cjk_reg
 
+    def _pair_for_weight(self, pair: tuple[str, str], want_bold: bool) -> str:
+        return pair[1] if want_bold else pair[0]
+
+    def resolve_char_font(
+        self,
+        ch: str,
+        family_attr: str,
+        target_weight: int,
+        elem_lang: str | None = None,
+    ) -> str:
+        """Resolve the best available font path for a single Unicode character via script + cmap fallback."""
+        want_bold = target_weight >= 600
+        cjk_path = self.cjk_bold if want_bold else self.cjk_reg
+        latin_path = self.latin_bold if want_bold else self.latin_reg
+        primary_path = self.pick_path(family_attr, target_weight)
+        other_path = cjk_path if primary_path == latin_path else latin_path
+
+        char_script = _classify_char_script(ch)
+        lang_script = normalize_cjk_variant(elem_lang) if elem_lang else "auto"
+        fam_script = _hint_script_from_family(family_attr)
+        preferred_cjk_script = lang_script if lang_script != "auto" else fam_script
+
+        chain: list[str] = []
+        if char_script in ("ko", "ja"):
+            if char_script in self.script_fonts:
+                chain.append(self._pair_for_weight(self.script_fonts[char_script], want_bold))
+            chain.extend([cjk_path, latin_path])
+        elif char_script == "cjk":
+            if preferred_cjk_script and preferred_cjk_script in self.script_fonts:
+                chain.append(self._pair_for_weight(self.script_fonts[preferred_cjk_script], want_bold))
+            chain.extend([cjk_path, latin_path])
+        elif char_script == "latin":
+            # Prefer Latin font for ASCII/Latin unless family explicitly requests CJK only
+            if fam_script and primary_path == cjk_path:
+                chain.extend([cjk_path, latin_path])
+            else:
+                chain.extend([latin_path, cjk_path])
+        else:
+            chain.extend([primary_path, other_path])
+            for pair in self.script_fonts.values():
+                chain.append(self._pair_for_weight(pair, want_bold))
+
+        # Deduplicate while preserving priority order
+        ordered_chain: list[str] = []
+        for p in chain:
+            if p and p not in ordered_chain:
+                ordered_chain.append(p)
+
+        cp = ord(ch)
+        for cand in ordered_chain:
+            if self.has_glyph(cand, target_weight, cp):
+                return cand
+
+        sys_fallback = self.find_fallback_font_for_codepoint(cp, target_weight)
+        if sys_fallback:
+            return sys_fallback
+        return ordered_chain[0]
+
+    def split_runs(
+        self,
+        text: str,
+        family_attr: str,
+        target_weight: int,
+        elem_lang: str | None = None,
+    ) -> list[tuple[str, str]]:
+        """Split text into contiguous (run_text, font_path) segments preserving script kerning and cmap coverage."""
+        if not text:
+            return []
+        runs: list[tuple[str, str]] = []
+        cur_chars: list[str] = []
+        cur_font: str | None = None
+
+        for ch in text:
+            # Keep whitespace inside the current run if that font covers the space char
+            if ch.isspace() and cur_font is not None and self.has_glyph(cur_font, target_weight, ord(ch)):
+                cur_chars.append(ch)
+                continue
+            font_path = self.resolve_char_font(ch, family_attr, target_weight, elem_lang=elem_lang)
+            if cur_font is None:
+                cur_font = font_path
+                cur_chars.append(ch)
+            elif font_path == cur_font:
+                cur_chars.append(ch)
+            else:
+                runs.append(("".join(cur_chars), cur_font))
+                cur_font = font_path
+                cur_chars = [ch]
+        if cur_chars and cur_font is not None:
+            runs.append(("".join(cur_chars), cur_font))
+        return runs
+
 
 def parse_attr(attrs: str, name: str) -> str | None:
     """Extract a quoted XML attribute value by name from an attribute string."""
-    m = re.search(rf'{name}="([^"]*)"', attrs)
+    m = re.search(rf'(?:^|\s){re.escape(name)}="([^"]*)"', attrs)
     return m.group(1) if m else None
 
 
@@ -615,7 +1010,7 @@ def inherited_attr(prefix: str, attr_name: str) -> str | None:
 
 
 def shape_and_draw(
-    segments: list[tuple[str, str, str]],
+    segments: list[tuple[str, str, str]] | list[tuple[str, str, str, str | None]],
     base_size: float,
     letter_spacing: float,
     anchor: str,
@@ -625,34 +1020,47 @@ def shape_and_draw(
     loader: FontLoader,
     font_family: str,
     text_length: float | None = None,
+    elem_lang: str | None = None,
+    missing_glyphs: list[tuple[str, int, str]] | None = None,
 ) -> str:
-    """Shape text segments with HarfBuzz, apply optional textLength fitting, and emit SVG <path> tags."""
+    """Shape multi-script text segments with per-run cmap fallback, textLength fitting, and .notdef tracking."""
     shaped_runs: list[tuple[str, TTFont, list[tuple[int, float, float]]]] = []
     total_width = 0.0
     total_glyphs = 0
 
-    for text, fill, weight_str in segments:
+    for seg in segments:
+        if len(seg) == 4:
+            text, fill, weight_str, seg_lang = seg
+        else:
+            text, fill, weight_str = seg
+            seg_lang = elem_lang
         if not text:
             continue
         weight_num = parse_weight(weight_str)
-        font_path = loader.pick_path(font_family, weight_num)
-        tt, hb_font = loader.get(font_path, weight_num)
-        upem = tt["head"].unitsPerEm
-        scale = base_size / upem
+        char_runs = loader.split_runs(text, font_family, weight_num, elem_lang=seg_lang or elem_lang)
+        for run_text, font_path in char_runs:
+            tt, hb_font = loader.get(font_path, weight_num)
+            upem = tt["head"].unitsPerEm
+            scale = base_size / upem
 
-        buf = hb.Buffer()
-        buf.add_str(text)
-        buf.guess_segment_properties()
-        hb.shape(hb_font, buf)
-        infos = buf.glyph_infos
-        positions = buf.glyph_positions
-        glyphs: list[tuple[int, float, float]] = []
-        for info, pos in zip(infos, positions, strict=True):
-            adv = pos.x_advance * scale + letter_spacing
-            glyphs.append((info.codepoint, total_width + pos.x_offset * scale, pos.y_offset * scale))
-            total_width += adv
-            total_glyphs += 1
-        shaped_runs.append((fill, tt, glyphs))
+            buf = hb.Buffer()
+            buf.add_str(run_text)
+            buf.guess_segment_properties()
+            hb.shape(hb_font, buf)
+            infos = buf.glyph_infos
+            positions = buf.glyph_positions
+            glyphs: list[tuple[int, float, float]] = []
+            for info, pos in zip(infos, positions, strict=True):
+                if info.codepoint == 0 and missing_glyphs is not None:
+                    cluster_idx = info.cluster
+                    ch = run_text[cluster_idx] if 0 <= cluster_idx < len(run_text) else "?"
+                    if not ch.isspace() and unicodedata.category(ch) != "Cf":
+                        missing_glyphs.append((ch, ord(ch), os.path.basename(font_path)))
+                adv = pos.x_advance * scale + letter_spacing
+                glyphs.append((info.codepoint, total_width + pos.x_offset * scale, pos.y_offset * scale))
+                total_width += adv
+                total_glyphs += 1
+            shaped_runs.append((fill, tt, glyphs))
 
     # Calibrate letter-spacing within natural typographic limits when SVG textLength is provided
     if text_length is not None and text_length > 0 and total_glyphs > 1 and abs(total_width - text_length) > 0.5:
@@ -714,18 +1122,29 @@ def outline_svg(
     cjk_bold: str,
     latin_reg: str,
     latin_bold: str,
+    script_fonts: dict[str, tuple[str, str]] | None = None,
+    system_candidates: list[str] | None = None,
+    strict_notdef: bool = True,
 ) -> None:
-    """Replace all <text> tags in input_svg with pure vector <path> outlines."""
+    """Replace all <text> tags in input_svg with pure vector <path> outlines and fail on missing .notdef glyphs."""
     with open(input_svg, encoding="utf-8") as f:
         svg = f.read()
 
-    loader = FontLoader(cjk_reg, cjk_bold, latin_reg, latin_bold)
+    loader = FontLoader(
+        cjk_reg,
+        cjk_bold,
+        latin_reg,
+        latin_bold,
+        script_fonts=script_fonts,
+        system_candidates=system_candidates,
+    )
     text_pattern = re.compile(r"<text\s+([^>]*)>([\s\S]*?)</text>")
     tspan_pattern = re.compile(r"<tspan([^>]*)>([\s\S]*?)</tspan>")
 
     matches = list(text_pattern.finditer(svg))
     print(f"Found <text> elements: {len(matches)}")
 
+    missing_glyphs: list[tuple[str, int, str]] = []
     result = svg
     for m in reversed(matches):
         attrs = m.group(1)
@@ -743,35 +1162,61 @@ def outline_svg(
         tl_raw = parse_attr(attrs, "textLength")
         text_length = float(tl_raw) if tl_raw else None
         font_family = parse_attr(attrs, "font-family") or inherited_attr(prefix, "font-family") or ""
+        elem_lang = (
+            parse_attr(attrs, "xml:lang")
+            or parse_attr(attrs, "lang")
+            or inherited_attr(prefix, "xml:lang")
+            or inherited_attr(prefix, "lang")
+        )
 
-        segments: list[tuple[str, str, str]] = []
+        segments: list[tuple[str, str, str, str | None]] = []
         tspans = list(tspan_pattern.finditer(body))
         if not tspans:
-            segments.append((html.unescape(body.strip()), base_fill, base_weight))
+            segments.append((html.unescape(body.strip()), base_fill, base_weight, elem_lang))
         else:
             cursor = 0
             for tm in tspans:
                 if tm.start() > cursor:
                     between = re.sub(r"\s+", " ", body[cursor : tm.start()])
                     if between and between != " ":
-                        segments.append((html.unescape(between), base_fill, base_weight))
+                        segments.append((html.unescape(between), base_fill, base_weight, elem_lang))
                     elif between == " " and segments:
-                        segments.append((" ", base_fill, base_weight))
+                        segments.append((" ", base_fill, base_weight, elem_lang))
                 t_attrs = tm.group(1)
                 t_text = html.unescape(tm.group(2))
                 t_fill = parse_attr(t_attrs, "fill") or base_fill
                 t_weight = parse_attr(t_attrs, "font-weight") or base_weight
-                segments.append((t_text, t_fill, t_weight))
+                t_lang = parse_attr(t_attrs, "xml:lang") or parse_attr(t_attrs, "lang") or elem_lang
+                segments.append((t_text, t_fill, t_weight, t_lang))
                 cursor = tm.end()
             if cursor < len(body):
                 tail = body[cursor:].replace("\n", "").strip()
                 if tail:
-                    segments.append((html.unescape(tail), base_fill, base_weight))
+                    segments.append((html.unescape(tail), base_fill, base_weight, elem_lang))
 
         replacement = shape_and_draw(
-            segments, base_size, letter_spacing, anchor, x, y, opacity, loader, font_family, text_length=text_length
+            segments,
+            base_size,
+            letter_spacing,
+            anchor,
+            x,
+            y,
+            opacity,
+            loader,
+            font_family,
+            text_length=text_length,
+            elem_lang=elem_lang,
+            missing_glyphs=missing_glyphs,
         )
         result = result[: m.start()] + replacement + result[m.end() :]
+
+    if missing_glyphs and strict_notdef:
+        unique_missing = sorted(set(missing_glyphs), key=lambda item: (item[1], item[2]))
+        lines = [
+            f"[Outline FAIL] Missing glyph (.notdef) for U+{cp:04X} '{ch}' in {fname}"
+            for ch, cp, fname in unique_missing
+        ]
+        raise SystemExit("\n".join(lines))
 
     with open(output_svg, "w", encoding="utf-8") as f:
         f.write(result)
@@ -791,6 +1236,12 @@ def main() -> None:
     parser.add_argument("--latin-font", default=None, help="Path to Latin TTF/OTF/TTC font file")
     parser.add_argument("--font-dir", default=None, help="Optional directory containing brand TTF/OTF/TTC fonts")
     parser.add_argument("--font-style", choices=["sans", "serif"], default="sans", help="Preferred fallback style")
+    parser.add_argument(
+        "--cjk-variant",
+        choices=["auto", "tc", "sc", "jp", "kr"],
+        default="auto",
+        help="Preferred CJK glyph variant: auto (detect), tc, sc, jp, or kr",
+    )
     args = parser.parse_args()
 
     if args.output_svg and args.output_flag:
@@ -801,9 +1252,25 @@ def main() -> None:
         raw_svg = f.read()
 
     cjk_reg, cjk_bold, latin_reg, latin_bold = resolve_fonts_for_svg(
-        raw_svg, args.cjk_font, args.latin_font, font_dir=args.font_dir, font_style=args.font_style
+        raw_svg,
+        args.cjk_font,
+        args.latin_font,
+        font_dir=args.font_dir,
+        font_style=args.font_style,
+        cjk_variant=args.cjk_variant,
     )
-    outline_svg(args.input_svg, target_svg, cjk_reg, cjk_bold, latin_reg, latin_bold)
+    script_fonts = (
+        None
+        if args.cjk_font
+        else resolve_extra_script_fonts(
+            raw_svg,
+            (cjk_reg, cjk_bold),
+            font_dir=args.font_dir,
+            font_style=args.font_style,
+            cjk_variant=args.cjk_variant,
+        )
+    )
+    outline_svg(args.input_svg, target_svg, cjk_reg, cjk_bold, latin_reg, latin_bold, script_fonts=script_fonts)
 
 
 if __name__ == "__main__":

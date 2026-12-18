@@ -12,6 +12,7 @@ Features:
 import argparse
 import html
 import io
+import json
 import os
 import re
 import sys
@@ -342,6 +343,47 @@ def verify_trace_fidelity(
     }
 
 
+def _clean_stray_border_speckles(fg_mask: np.ndarray, scale: int, max_colors: int) -> np.ndarray:
+    """Remove tiny border-touching noise flecks (and 1-3 px isolated dust when max_colors <= 2)."""
+    if not fg_mask.any():
+        return fg_mask
+    try:
+        from skimage import measure
+    except ImportError:
+        return fg_mask
+
+    h, w = fg_mask.shape
+    labeled = measure.label(fg_mask, connectivity=2)
+    props = measure.regionprops(labeled)
+    if not props:
+        return fg_mask
+
+    max_border_area = max(12 * scale * scale, min(64 * scale * scale, int(0.005 * w * h)))
+    min_isolated_area = (4 * scale * scale) if max_colors <= 2 else 0
+    cleaned = fg_mask.copy()
+    for prop in props:
+        min_r, min_c, max_r, max_c = prop.bbox
+        touches_border = min_r == 0 or min_c == 0 or max_r >= h or max_c >= w
+        if touches_border and prop.area <= max_border_area or min_isolated_area > 0 and prop.area < min_isolated_area:
+            cleaned[labeled == prop.label] = False
+    return cleaned
+
+
+def _filter_bg_fill_paths(paths: list[str], bg_rgb: np.ndarray, bg_threshold: float) -> list[str]:
+    """Drop traced paths whose solid hex fill color matches the detected flat background."""
+    kept: list[str] = []
+    tol = max(float(bg_threshold), 10.0)
+    for tag in paths:
+        m = re.search(r'fill="#([0-9a-fA-F]{6})"', tag)
+        if m:
+            hx = m.group(1)
+            rgb = np.array([int(hx[0:2], 16), int(hx[2:4], 16), int(hx[4:6], 16)], dtype=np.float32)
+            if float(np.linalg.norm(rgb - bg_rgb)) <= tol:
+                continue
+        kept.append(tag)
+    return kept
+
+
 def _run_vtracer_pass(
     crop_rgba: Image.Image,
     offset_x: int,
@@ -365,6 +407,8 @@ def _run_vtracer_pass(
     fg_mask, bg_rgb, thr, is_trans, is_grad = extract_bg_and_mask(
         work_img, threshold_scale=threshold_scale, bg_mode=bg_mode, bg_threshold=bg_threshold
     )
+    if not sharp and not is_trans:
+        fg_mask = _clean_stray_border_speckles(fg_mask, scale=scale, max_colors=max_colors)
 
     rgb_work = np.array(work_img.convert("RGB"), dtype=np.float32)
     rgba = np.zeros((work_img.height, work_img.width, 4), dtype=np.uint8)
@@ -389,6 +433,8 @@ def _run_vtracer_pass(
     )
     svg_str = vtracer.convert_pixels(rgba.tobytes(), work_img.width, work_img.height, cfg)
     paths = re.findall(r"<path\b[^>]*/>", svg_str)
+    if not sharp and not is_trans and not is_grad:
+        paths = _filter_bg_fill_paths(paths, bg_rgb, bg_threshold)
     if not paths:
         return "", bg_rgb, thr, is_trans, is_grad, stroke_mask
     inner = "\n    ".join(paths)
@@ -582,6 +628,41 @@ def write_fragment_file(out_path: str, svg_fragment: str) -> tuple[int, int]:
     return path_count, len(encoded)
 
 
+def _register_protected_region(
+    manifest_path: str,
+    region_id: str,
+    bbox: tuple[int, int, int, int],
+    mode: str = "vtracer",
+) -> None:
+    """Append or update a traced CIS/Logo bounding box in a JSON manifest without requiring OpenCV."""
+    data: dict[str, object] = {"regions": []}
+    if os.path.isfile(manifest_path):
+        try:
+            with open(manifest_path, encoding="utf-8") as f:
+                loaded = json.load(f)
+            if isinstance(loaded, dict) and isinstance(loaded.get("regions"), list):
+                data = loaded
+        except Exception:
+            data = {"regions": []}
+
+    regions: list[dict[str, object]] = list(data["regions"])  # type: ignore[arg-type]
+    entry = {"id": region_id, "bbox": [int(bbox[0]), int(bbox[1]), int(bbox[2]), int(bbox[3])], "mode": mode}
+    replaced = False
+    for idx, item in enumerate(regions):
+        if item.get("id") == region_id and item.get("bbox") == entry["bbox"]:
+            regions[idx] = entry
+            replaced = True
+            break
+    if not replaced:
+        regions.append(entry)
+    data["regions"] = regions
+    parent = os.path.dirname(os.path.abspath(manifest_path))
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    with open(manifest_path, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Trace an image region to an SVG path.")
     parser.add_argument("--image", required=True, help="Path to source raster image")
@@ -650,15 +731,8 @@ def main() -> None:
         upscale=args.upscale,
     )
     if args.protect_manifest:
-        script_dir = os.path.dirname(os.path.abspath(__file__))
-        if script_dir not in sys.path:
-            sys.path.insert(0, script_dir)
-        import verify_print
-
         reg_id = args.group_id or f"traced_{args.x}_{args.y}"
-        verify_print.register_protected_region(
-            args.protect_manifest, reg_id, (args.x, args.y, args.w, args.h), mode=args.mode
-        )
+        _register_protected_region(args.protect_manifest, reg_id, (args.x, args.y, args.w, args.h), mode=args.mode)
     if args.out:
         path_count, byte_count = write_fragment_file(args.out, svg_fragment)
         print(
