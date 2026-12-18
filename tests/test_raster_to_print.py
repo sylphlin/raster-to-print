@@ -25,6 +25,7 @@ import finalize_svg  # noqa: E402
 import inspect_image  # noqa: E402
 import outline_svg_text  # noqa: E402
 import trace_region  # noqa: E402
+import upscale_image  # noqa: E402
 
 
 class TestAdaptiveTiling(unittest.TestCase):
@@ -1043,6 +1044,136 @@ class TestV2LocalPrepressUpgrades(unittest.TestCase):
             self.assertTrue(os.path.isfile(zoom_path))
             self.assertGreater(float(res["ssim"]), 0.99)
             self.assertLess(float(res["mae"]), 0.5)
+
+
+class TestLocalUpscaleImage(unittest.TestCase):
+    """Verify local zero-API upscaler: passthrough, QR guardrail, seamless tiling, RGBA alpha, and ONNX path."""
+
+    def test_passthrough_when_resolution_is_sufficient_and_qr_guardrail_blocks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1. 1024x1024 image for 50x50mm (+3mm bleed -> ~662px @ 300 DPI) skips upscaling (zero drift)
+            src_path = os.path.join(tmp, "highres.png")
+            out_path = os.path.join(tmp, "out.png")
+            img = Image.new("RGB", (1024, 1024), (245, 240, 230))
+            draw = ImageDraw.Draw(img)
+            draw.ellipse((200, 200, 824, 824), fill=(26, 115, 232))
+            img.save(src_path)
+
+            rep = upscale_image.upscale_image(
+                src_path,
+                out_path,
+                target_width_mm=50.0,
+                target_height_mm=50.0,
+                bleed_mm=3.0,
+                backend="auto",
+                allow_download=False,
+            )
+            self.assertFalse(bool(rep["needs_upscale"]))
+            self.assertEqual(rep["backend"], "passthrough")
+            self.assertEqual(rep["output_px"], [1024, 1024])
+            self.assertGreaterEqual(float(rep["fidelity"]["ssim"]), 0.999)  # type: ignore[index]
+
+            # 2. Poster containing a QR code must be blocked by the QR guardrail
+            qr_path = os.path.join(tmp, "with_qr.png")
+            enc = cv2.QRCodeEncoder.create()
+            mat = cv2.copyMakeBorder(
+                enc.encode("https://example.com/guard"), 4, 4, 4, 4, cv2.BORDER_CONSTANT, value=255
+            )
+            qr_rgb = cv2.cvtColor(cv2.resize(mat, (160, 160), interpolation=cv2.INTER_NEAREST), cv2.COLOR_GRAY2RGB)
+            Image.fromarray(qr_rgb, mode="RGB").save(qr_path)
+
+            with self.assertRaises(SystemExit) as ctx:
+                upscale_image.upscale_image(qr_path, out_path, explicit_scale=2.0, backend="deterministic")
+            self.assertIn("QR Guardrail BLOCK", str(ctx.exception))
+
+    def test_seamless_tiled_sr_dynamic_and_fixed_shapes_have_zero_seams(self) -> None:
+        # Smooth 150x170 RGB gradient tested with 64x64 tiles and 16px overlap
+        yy, xx = np.mgrid[0:150, 0:170].astype(np.float32)
+        grad = np.stack([xx * 1.4, yy * 1.5, 200.0 - 0.5 * xx], axis=2)
+        src_arr = np.clip(grad, 0, 255).astype(np.uint8)
+
+        def mock_2x_bilinear(tile: np.ndarray) -> np.ndarray:
+            return cv2.resize(tile, (tile.shape[1] * 2, tile.shape[0] * 2), interpolation=cv2.INTER_LINEAR)
+
+        out_dyn = upscale_image.run_tiled_sr_callable(
+            src_arr, mock_2x_bilinear, model_scale=2, tile_size=64, tile_overlap=16
+        )
+        out_fix = upscale_image.run_tiled_sr_callable(
+            src_arr, mock_2x_bilinear, model_scale=2, tile_size=64, tile_overlap=16, fixed_hw=(64, 64)
+        )
+        self.assertEqual(out_dyn.shape, (300, 340, 3))
+        self.assertEqual(out_fix.shape, (300, 340, 3))
+
+        ref = cv2.resize(src_arr, (340, 300), interpolation=cv2.INTER_LINEAR)
+        self.assertLess(float(np.abs(out_dyn.astype(np.float32) - ref.astype(np.float32)).mean()), 1.0)
+        self.assertLess(float(np.abs(out_fix.astype(np.float32) - ref.astype(np.float32)).mean()), 1.0)
+
+    def test_rgba_transparency_preservation_fallback_and_mocked_onnx_pass(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1. Transparent RGBA mascot upscaled offline via deterministic fallback
+            rgba_path = os.path.join(tmp, "mascot_rgba.png")
+            out_path = os.path.join(tmp, "mascot_4k.png")
+            rep_json = os.path.join(tmp, "report.json")
+            im = Image.new("RGBA", (128, 128), (0, 0, 0, 0))
+            draw = ImageDraw.Draw(im)
+            draw.ellipse((24, 24, 104, 104), fill=(250, 245, 234, 255))
+            draw.ellipse((48, 48, 80, 80), fill=(30, 60, 120, 255))
+            im.save(rgba_path)
+
+            rep = upscale_image.upscale_image(
+                rgba_path,
+                out_path,
+                target_width_mm=40.0,
+                target_height_mm=40.0,
+                bleed_mm=3.0,
+                backend="auto",
+                allow_download=False,
+                json_out=rep_json,
+            )
+            self.assertTrue(bool(rep["needs_upscale"]))
+            self.assertEqual(rep["model_style"], "anime")
+            self.assertTrue(os.path.isfile(rep_json))
+            with Image.open(out_path) as out_im:
+                self.assertEqual(out_im.mode, "RGBA")
+                self.assertGreaterEqual(out_im.width, 540)
+                # Transparent corner stays transparent; opaque center stays opaque
+                self.assertEqual(out_im.getpixel((2, 2))[3], 0)
+                self.assertEqual(out_im.getpixel((out_im.width // 2, out_im.height // 2))[3], 255)
+            self.assertGreater(float(rep["fidelity"]["ssim"]), 0.97)  # type: ignore[index]
+
+            # 2. Verify _upscale_onnx_pass auto-detects fp16, dynamic/fixed shape, and 2x scale
+            class _FakeInput:
+                name = "input"
+                type = "tensor(float16)"
+                shape = [1, 3, "h", "w"]
+
+            class _FakeOutput:
+                name = "output"
+
+            class _FakeSession:
+                def __init__(self, _path, providers=None):
+                    self.providers = providers
+
+                def get_inputs(self):
+                    return [_FakeInput()]
+
+                def get_outputs(self):
+                    return [_FakeOutput()]
+
+                def run(self, _outs, feed):
+                    arr = feed["input"]
+                    # Repeat 2x along H and W in NCHW layout
+                    up = np.repeat(np.repeat(arr, 2, axis=2), 2, axis=3)
+                    return [up]
+
+            fake_ort = mock.MagicMock()
+            fake_ort.get_available_providers.return_value = ["CPUExecutionProvider"]
+            fake_ort.InferenceSession.side_effect = _FakeSession
+            with mock.patch.dict(sys.modules, {"onnxruntime": fake_ort}):
+                rgb_small = Image.new("RGB", (60, 40), (200, 120, 60))
+                up_onnx = upscale_image._upscale_onnx_pass(rgb_small, "/tmp/fake.onnx", tile_size=32, tile_overlap=8)
+                self.assertEqual(up_onnx.size, (120, 80))
+                self.assertEqual(up_onnx.getpixel((60, 40)), (200, 120, 60))
 
 
 if __name__ == "__main__":

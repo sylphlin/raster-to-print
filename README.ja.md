@@ -114,7 +114,7 @@ agy plugin install https://github.com/sylphlin/raster-to-print
 | AI 生成ポスター、チラシ、インフォグラフィック、1 ページ資料、縦長バナー（例：`2:5`） | ✅ 最適 | Trace-First ベクター化・塗り足し／トンボ付与・CMYK PDF/X-1a 出力をフル実行 |
 | `.ai` / `.psd` 元データを紛失した高解像度完成画像 | ✅ 対応 | レイヤー分けされた編集用 SVG と入稿用 PDF を再構築 |
 | 人物写真や商品写真を一部含む混合レイアウト | ✅ ハイブリッド | 写真領域は高解像度ラスター層のまま保持（自動トレース禁止）し、ロゴ・文字・QR のみ純ベクター化 |
-| 全面実写写真、ソフトシェード 2.5D イラスト、水彩／油絵、3D レンダリング | ✅ ラスター直出力 | ベクター化せず `export_cmyk_pdf.py` で可逆 **CMYK PDF/X-1a**（単色／ミラー塗り足し、`--fit contain|cover`、視距離 DPI、任意の `--die-cut-mm` ベクターカットライン、`5080 mm` 超自動縮尺、任意 CMYK TIFF）を出力 |
+| 全面実写写真、ソフトシェード 2.5D イラスト、水彩／油絵、3D レンダリング | ✅ ラスター直出力 | ベクター化せず、解像度不足時は `upscale_image.py` でローカル API 不要の超解像（`ncnn` / `onnxruntime` Real-ESRGAN、オフライン時は Lanczos）を実行し、`export_cmyk_pdf.py` で可逆 **CMYK PDF/X-1a**（単色／ミラー塗り足し、`--fit`、`--die-cut-mm` カットライン、`5080 mm` 超自動縮尺、任意 CMYK TIFF）を出力 |
 | 低解像度画像またはチャット圧縮されたサムネイル | ❌ 自動ブロック | 処理を停止し、`@ファイル` または高解像度ローカルパスの指定を案内 |
 
 *(補足：極細文字 `stroke < 2.8 px` や元画像が滲んでいる文字はフォントアウトラインへ自動フォールバックします。特殊な商用フォントを使っている場合は `--font-dir` でフォントディレクトリを指定するか、出力された SVG を Illustrator で微調整してください。)*
@@ -172,8 +172,8 @@ flowchart TD
         LAY --> FIN
     end
 
-    subgraph S4["Stage 4: CMYK PDF/X-1a 出力・プリフライト (export_cmyk_pdf.py)"]
-        CMYK["Ghostscript PDF/X-1a + pikepdf プリフライト / CMYK TIFF<br/>(ベクター SVG・ラスター直出力 3 mm ミラー塗り足し対応)"]:::stage4Style
+    subgraph S4["Stage 4: ローカル超解像（必要時）・CMYK PDF/X-1a (upscale_image.py / export_cmyk_pdf.py)"]
+        CMYK["ローカル Real-ESRGAN ONNX/ncnn 超解像 + Ghostscript 可逆 PDF/X-1a・プリフライト<br/>(ベクター SVG・ラスター直出力：塗り足し・カットライン・5080 mm 超自動縮尺対応)"]:::stage4Style
     end
 
     subgraph Deliverables["最終印刷成果物"]
@@ -212,8 +212,9 @@ raster-to-print/
 │           ├── assemble_svg.py          # ローカル零トークン SVG 断片アセンブラ (data-include / INCLUDE)
 │           ├── outline_svg_text.py      # 極小文字フォールバック変換 (--font-dir、4 ウェイト、textLength、-o)
 │           ├── finalize_svg.py          # 自動結合・衝突検査・アウトライン・塗り足し・視覚差分・300% 拡大・QR 検証
+│           ├── upscale_image.py         # ローカル API 不要超解像 (ncnn/ONNX Real-ESRGAN・シームレス分割・QR ガード)
 │           └── export_cmyk_pdf.py       # 可逆 CMYK PDF/X-1a (SVG・ラスター直出力、fit・縮尺・カットライン) と検査
 ├── tests/
-│   └── test_raster_to_print.py  # タイル分割・Flood-Fill・結合・QR 一致・カットライン・CJK・CMYK PDF テスト
+│   └── test_raster_to_print.py  # タイル分割・Flood-Fill・結合・QR 一致・ローカル超解像・カットライン・PDF テスト
 └── README*.md
 ```

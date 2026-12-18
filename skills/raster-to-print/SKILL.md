@@ -36,8 +36,8 @@ uv run --with pillow --with numpy --with opencv-python-headless --with zxing-cpp
   - **Track A — Vector Graphic / Poster / Infographic / Flat Logo**: Proceed through Steps 2–5 (Trace-First vector SVG + CMYK PDF/X-1a).
   - **Track B — Pure Photograph / Soft-Shaded 2.5D Illustration / Watercolor / Oil Painting / Photorealistic 3D Render (No QR or Dense Text)**: Do **NOT** trace or vectorize. Briefly tell the user that continuous-tone artwork prints best as direct raster prepress, and jump straight to **Step 5 (Direct Raster Prepress)** via `export_cmyk_pdf.py`.
     - **Print Size Prompt Rule**: If the user did not specify a physical print size, ask before exporting (offer native 300 DPI size from `native_300dpi_mm`, small stickers/cards like `50–100 mm`, standard `A4`/`A3`, or custom mm; confirm `--fit contain` vs. `cover` if aspect ratios differ by `> 2%`, and ask whether a `--die-cut-mm` contour is needed for stickers/standees).
-    - **Viewing-Distance DPI**: Near-view (`<= 350 mm`) uses `300 DPI`, medium (`350–700 mm`) `250 DPI`, large banners (`700–1500 mm`) `150 DPI`, backdrops (`1500–3000 mm`) `100 DPI`, and billboards (`> 3000 mm`) `72 DPI`. Warn if effective DPI falls below the viewing-distance standard.
-  - **Track C — Mixed Layout (Photo/Soft Art Background or Local Portrait + Crisp Logo/Text/QR)**: NEVER trace photographic regions with `vtracer`. Keep photos as untouched high-resolution embedded raster layers while tracing/outlining crisp logos, headlines, and QR codes on top, then export unified CMYK PDF/X-1a.
+    - **Viewing-Distance DPI & Local Zero-Hallucination Upscaling**: Near-view (`<= 350 mm`) uses `300 DPI`, medium (`350–700 mm`) `250 DPI`, large banners (`700–1500 mm`) `150 DPI`, backdrops (`1500–3000 mm`) `100 DPI`, and billboards (`> 3000 mm`) `72 DPI`. Whenever `inspect_image.py` reports `upscale_tier != none` (source pixels below the bleed-inclusive viewing-distance target), run `scripts/upscale_image.py` locally (`realesrgan-ncnn-vulkan` or `onnxruntime` Real-ESRGAN `anime_6B`/`x4plus` with feathered tiling, or offline deterministic Lanczos fallback; zero API keys, zero generative drift, and automatic QR guardrail) before `export_cmyk_pdf.py`.
+  - **Track C — Mixed Layout (Photo/Soft Art Background or Local Portrait + Crisp Logo/Text/QR)**: NEVER trace photographic regions with `vtracer`. Keep photos as untouched high-resolution embedded raster layers (optionally upscale ONLY the cropped non-QR photo sub-region with `upscale_image.py` if low-res) while tracing/outlining crisp logos, headlines, and QR codes on top, then export unified CMYK PDF/X-1a.
 
 ### Step 2: Trace-First Foreground Extraction (Logos, Typography & QR Codes)
 
@@ -93,7 +93,16 @@ uv run --with pikepdf \
   --bleed-mm 3 --crop-marks --region auto
 ```
 
-For **Track B (Direct Raster Prepress — Photos, Soft-Shaded Illustrations, Watercolors, Oil Paintings, 3D Renders)**, pass the high-resolution raster image directly (no Chrome/SVG needed; supports `--target-width-mm`, `--target-height-mm`, `--fit contain|cover`, `--bleed-mode auto|mirror|solid|crop`, optional smooth vector `--die-cut-mm 2.0` + `--linked-svg` for stickers/standees, automatic `--scale` downscaling above the PDF 1.3 `5080 mm` ceiling, and optional `--cmyk-tiff` or `.tif` output when Ghostscript is absent):
+For **Track B (Direct Raster Prepress — Photos, Soft-Shaded Illustrations, Watercolors, Oil Paintings, 3D Renders)**, if Step 1 shows `upscale_tier != none` for the target print size, first upscale locally with `upscale_image.py` (no API key required; skips automatically with zero drift if resolution is already sufficient, preserves RGBA transparency, and blocks images containing QR codes):
+
+```bash
+uv run --with pillow --with numpy --with opencv-python-headless --with onnxruntime \
+  python3 <SKILL_DIR>/scripts/upscale_image.py \
+  --input /path/to/artwork_lowres.png --output /tmp/artwork_master.png \
+  --target-width-mm 210 --target-height-mm 297 --bleed-mm 3 --target-dpi auto
+```
+
+Then pass the high-resolution (or upscaled) raster image directly to `export_cmyk_pdf.py` (no Chrome/SVG needed; supports `--target-width-mm`, `--target-height-mm`, `--fit contain|cover`, `--bleed-mode auto|mirror|solid|crop`, optional smooth vector `--die-cut-mm 2.0` + `--linked-svg` for stickers/standees, automatic `--scale` downscaling above the PDF 1.3 `5080 mm` ceiling, and optional `--cmyk-tiff` or `.tif` output when Ghostscript is absent):
 
 ```bash
 uv run --with pikepdf --with pillow --with numpy --with opencv-python-headless \

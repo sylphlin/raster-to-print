@@ -114,7 +114,7 @@ agy plugin install https://github.com/sylphlin/raster-to-print
 | AI-generated event posters, flyers, infographics, one-pagers, tall roll-up banners (e.g., `2:5`) | ✅ Best | Full Trace-First vectorization, bleed/crop marks, and CMYK PDF/X-1a export |
 | High-resolution exports missing `.ai` / `.psd` source files | ✅ Supported | Rebuilds editable layered SVG and press-ready PDF |
 | Mixed layouts with local portraits or product photos | ✅ Hybrid | Keeps photo regions as untouched high-resolution embedded raster layers beneath pure-vector logos, text, and QR codes |
-| Pure photos, soft-shaded 2.5D illustrations, watercolor/oil/grainy art, 3D renders | ✅ Direct Raster | Skips vectorization and exports lossless **CMYK PDF/X-1a** (smart solid/mirror bleed, `--fit contain|cover`, viewing-distance DPI, optional vector `--die-cut-mm` sticker contour, `> 5080 mm` auto-scale, and optional CMYK TIFF) |
+| Pure photos, soft-shaded 2.5D illustrations, watercolor/oil/grainy art, 3D renders | ✅ Direct Raster | Skips vectorization; when source pixels are below target print DPI, upscales locally with zero-API Real-ESRGAN (`ncnn` / `onnxruntime`, Lanczos fallback) via `upscale_image.py`, then exports lossless **CMYK PDF/X-1a** (smart solid/mirror bleed, `--fit contain|cover`, optional `--die-cut-mm` contour, `> 5080 mm` auto-scale, optional CMYK TIFF) |
 | Low-resolution or chat-compressed thumbnails | ❌ Blocked | Stops and prompts for `@file` or the local path to the high-resolution original |
 
 *(Note: Ultra-thin micro-copy `stroke < 2.8 px` or blurred source text falls back to font outlining. If your layout uses rare commercial fonts, pass a custom font directory via `--font-dir` or fine-tune the delivered SVG in Illustrator.)*
@@ -172,8 +172,8 @@ flowchart TD
         LAY --> FIN
     end
 
-    subgraph S4["Stage 4: CMYK PDF/X-1a & Preflight (export_cmyk_pdf.py)"]
-        CMYK["Ghostscript PDF/X-1a + pikepdf Preflight / CMYK TIFF<br/>(Vector SVG or Direct Raster w/ 3 mm Mirror Bleed + TrimBox/BleedBox)"]:::stage4Style
+    subgraph S4["Stage 4: Local SR Upscale (Optional) & CMYK PDF/X-1a (upscale_image.py / export_cmyk_pdf.py)"]
+        CMYK["Local Real-ESRGAN ONNX/ncnn Upscale (if Low-Res) + Ghostscript Lossless PDF/X-1a & Preflight<br/>(Vector SVG or Direct Raster w/ Smart Bleed, Die-Cut, >5080 mm Auto-Scale + TrimBox/BleedBox)"]:::stage4Style
     end
 
     subgraph Deliverables["Final Print Deliverables"]
@@ -212,8 +212,9 @@ raster-to-print/
 │           ├── assemble_svg.py          # Zero-token local SVG fragment assembler (data-include / INCLUDE)
 │           ├── outline_svg_text.py      # Micro-text fallback engine (--font-dir, 4 weights, textLength, -o)
 │           ├── finalize_svg.py          # Auto-assemble, overlap, outline, bleed, visual diff, 300% zoom & QR parity
+│           ├── upscale_image.py         # Local zero-API super-resolution (ncnn/ONNX Real-ESRGAN, tiled, QR guardrail)
 │           └── export_cmyk_pdf.py       # Lossless CMYK PDF/X-1a (SVG & Direct Raster, fit, scale, die-cut) & preflight
 ├── tests/
-│   └── test_raster_to_print.py  # Offline unit tests for tiling, flood-fill, assembly, QR parity, die-cut, CJK & PDF
+│   └── test_raster_to_print.py  # Offline unit tests for tiling, flood-fill, assembly, QR parity, SR, die-cut & PDF
 └── README*.md
 ```

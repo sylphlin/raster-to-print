@@ -114,7 +114,7 @@ agy plugin install https://github.com/sylphlin/raster-to-print
 | AI 活动海报、宣传单、信息图、One-Pager、大型易拉宝（如 `2:5`） | ✅ 最适合 | 完整执行 Trace-First 矢量化、满版出血与 CMYK PDF/X-1a 导出 |
 | 丢失 `.ai` / `.psd` 源文件的高分辨率成品图 | ✅ 支持 | 重建可编辑分层 SVG 与印刷用 PDF |
 | 含局部人像／商品实拍图的混合版面 | ✅ 混合印前 | 照片区保留原画质高分辨率位图底层绝不自动描图，仅将顶层 Logo、文字与 QR 转为纯矢量 |
-| 纯写实摄影、柔边 2.5D 插画、水彩／油画／颗粒笔触、3D 渲染 | ✅ 位图直印 | 不强行矢量化，由 `export_cmyk_pdf.py` 产出无损 **CMYK PDF/X-1a**（智能纯色／镜像出血、`--fit contain|cover`、视距 DPI、选配 `--die-cut-mm` 矢量刀模线、超 `5080 mm` 自动缩比例与可选 CMYK TIFF） |
+| 纯写实摄影、柔边 2.5D 插画、水彩／油画／颗粒笔触、3D 渲染 | ✅ 位图直印 | 不强行矢量化；分辨率不足时自动通过 `upscale_image.py` 走本地零 API 开源超分（`ncnn` / `onnxruntime` Real-ESRGAN，离线回退 Lanczos）补齐像素，再由 `export_cmyk_pdf.py` 产出无损 **CMYK PDF/X-1a**（智能出血、`--fit`、`--die-cut-mm` 刀模线、超 `5080 mm` 缩比例、可选 CMYK TIFF） |
 | 低分辨率或经聊天框压缩的缩略图 | ❌ 主动阻挡 | 停下并提示改以 `@文件` 或本地高分辨率原图路径重新输入 |
 
 *(附注：极细小字 `stroke < 2.8 px` 或原图模糊字会自动退回字体转曲；若正文含罕见商用字体，可通过 `--font-dir` 指定品牌字体目录，或用产出的 SVG 进 Illustrator 微调。)*
@@ -172,8 +172,8 @@ flowchart TD
         LAY --> FIN
     end
 
-    subgraph S4["阶段 4：CMYK PDF/X-1a 转档与体检 (export_cmyk_pdf.py)"]
-        CMYK["Ghostscript PDF/X-1a + pikepdf 体检 / CMYK TIFF<br/>(支持矢量 SVG 与位图直印 3 mm 镜像出血 + TrimBox/BleedBox)"]:::stage4Style
+    subgraph S4["阶段 4：本地开源超分（按需）与 CMYK PDF/X-1a (upscale_image.py / export_cmyk_pdf.py)"]
+        CMYK["本地 Real-ESRGAN ONNX/ncnn 超分（低分辨率时）+ Ghostscript 无损 PDF/X-1a 与体检<br/>(支持矢量 SVG 与位图直印：智能出血、刀模线、超 5080 mm 缩比例 + TrimBox/BleedBox)"]:::stage4Style
     end
 
     subgraph Deliverables["最终印刷交付产物"]
@@ -212,8 +212,9 @@ raster-to-print/
 │           ├── assemble_svg.py          # 本地零 token SVG 片段组装工具 (data-include / INCLUDE)
 │           ├── outline_svg_text.py      # 极小字回退转曲引擎 (--font-dir、4 档字重、textLength、-o)
 │           ├── finalize_svg.py          # 自动组装、碰撞检查、转曲、出血、视觉比对、300% 放大与 QR 一致性
+│           ├── upscale_image.py         # 本地零 API 开源超分（ncnn/ONNX Real-ESRGAN、无缝分块、QR 护栏）
 │           └── export_cmyk_pdf.py       # 无损 CMYK PDF/X-1a（SVG 与位图直印、fit、缩比例、刀模线）与体检
 ├── tests/
-│   └── test_raster_to_print.py  # 切片、Flood-Fill、组装、QR 一致性、刀模线、CJK 字体与 CMYK PDF 测试
+│   └── test_raster_to_print.py  # 切片、Flood-Fill、组装、QR 一致性、本地超分、刀模线与 CMYK PDF 测试
 └── README*.md
 ```

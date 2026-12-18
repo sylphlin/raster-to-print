@@ -114,7 +114,7 @@ agy plugin install https://github.com/sylphlin/raster-to-print
 | AI 생성 포스터, 전단지, 인포그래픽, 원페이저, 대형 세로 배너(예: `2:5`) | ✅ 최적 | Trace-First 벡터화, 도련·재단선 및 CMYK PDF/X-1a 전체 파이프라인 실행 |
 | `.ai` / `.psd` 원본을 분실한 고해상도 완성 이미지 | ✅ 지원 | 편집 가능한 레이어 SVG 및 인쇄용 PDF 재구성 |
 | 인물 사진·제품 실사 사진이 일부 포함된 혼합 레이아웃 | ✅ 하이브리드 | 사진 영역은 자동 트레이싱 없이 고해상도 래스터 레이어로 유지하고 로고·텍스트·QR만 순수 벡터화 |
-| 순수 실사 사진, 소프트 셰이딩 2.5D 일러스트, 수채화·유화, 3D 렌더링 | ✅ 래스터 직출력 | 벡터화 없이 `export_cmyk_pdf.py`로 무손실 **CMYK PDF/X-1a**(단색／미러 도련, `--fit contain|cover`, 시청 거리 DPI, 선택형 `--die-cut-mm` 벡터 칼선, `5080 mm` 초과 자동 축척 및 선택형 CMYK TIFF) 생성 |
+| 순수 실사 사진, 소프트 셰이딩 2.5D 일러스트, 수채화·유화, 3D 렌더링 | ✅ 래스터 직출력 | 벡터화 없이 해상도 부족 시 `upscale_image.py`로 로컬 무API 초해상도(`ncnn` / `onnxruntime` Real-ESRGAN, 오프라인 시 Lanczos)를 수행한 뒤 `export_cmyk_pdf.py`로 무손실 **CMYK PDF/X-1a**(단색／미러 도련, `--fit`, `--die-cut-mm` 칼선, `5080 mm` 초과 자동 축척, 선택형 CMYK TIFF) 생성 |
 | 저해상도 또는 채팅창에서 압축된 썸네일 이미지 | ❌ 자동 차단 | 중단 후 `@파일` 또는 로컬 고해상도 원본 경로 재입력을 안내 |
 
 *(참고: 초소형 글자 `stroke < 2.8 px` 또는 원본이 흐린 텍스트는 폰트 윤곽선 변환으로 자동 폴백됩니다. 특수 상용 서체를 쓴 본문은 `--font-dir`로 브랜드 폰트 폴더를 지정하거나, 출력된 SVG를 Illustrator에서 미세 조정하세요.)*
@@ -172,8 +172,8 @@ flowchart TD
         LAY --> FIN
     end
 
-    subgraph S4["Stage 4: CMYK PDF/X-1a 내보내기 및 프리플라이트 (export_cmyk_pdf.py)"]
-        CMYK["Ghostscript PDF/X-1a + pikepdf 프리플라이트 / CMYK TIFF<br/>(벡터 SVG·래스터 직출력 3 mm 미러 도련 + TrimBox/BleedBox)"]:::stage4Style
+    subgraph S4["Stage 4: 로컬 초해상도(필요 시) 및 CMYK PDF/X-1a (upscale_image.py / export_cmyk_pdf.py)"]
+        CMYK["로컬 Real-ESRGAN ONNX/ncnn 초해상도 + Ghostscript 무손실 PDF/X-1a 및 프리플라이트<br/>(벡터 SVG·래스터 직출력: 스마트 도련·칼선·5080 mm 초과 자동 축척 + TrimBox/BleedBox)"]:::stage4Style
     end
 
     subgraph Deliverables["최종 인쇄 산출물"]
@@ -212,8 +212,9 @@ raster-to-print/
 │           ├── assemble_svg.py          # 로컬 제로 토큰 SVG 조각 조립 도구 (data-include / INCLUDE)
 │           ├── outline_svg_text.py      # 초소형 글자 폴백 엔진 (--font-dir, 4단계 굵기, textLength, -o)
 │           ├── finalize_svg.py          # 자동 조립, 겹침 검사, 아웃라인, 도련, 시각 차이, 300% 확대 및 QR 일치 검증
+│           ├── upscale_image.py         # 로컬 무API 초해상도 (ncnn/ONNX Real-ESRGAN, 심리스 타일링, QR 가드레일)
 │           └── export_cmyk_pdf.py       # 무손실 CMYK PDF/X-1a(SVG·래스터 직출력, fit, 축척, 칼선) 및 프리플라이트
 ├── tests/
-│   └── test_raster_to_print.py  # 타일 분할, Flood-Fill, 조립, QR 일치, 칼선, CJK 폰트 및 CMYK PDF 테스트
+│   └── test_raster_to_print.py  # 타일 분할, Flood-Fill, 조립, QR 일치, 로컬 초해상도, 칼선 및 CMYK PDF 테스트
 └── README*.md
 ```
