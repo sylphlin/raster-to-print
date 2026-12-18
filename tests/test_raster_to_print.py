@@ -865,8 +865,8 @@ class TestQRDetectionAndParityGate(unittest.TestCase):
             self.assertTrue(os.path.isfile(os.path.join(tmp, "missing_qr_preview.png")))
 
 
-class TestV2LocalPrepressUpgrades(unittest.TestCase):
-    """Verify v2.0a upgrades: flood-fill bg, lossless GS/ICC fallback, fit/scale/die-cut, triage, and zoom."""
+class TestLocalPrepressUpgrades(unittest.TestCase):
+    """Verify local prepress upgrades: flood-fill bg, lossless GS/ICC fallback, fit/scale/die-cut, triage, and zoom."""
 
     def test_floodfill_preserves_pale_cream_edge_interior_white_and_upscale(self) -> None:
         # Build a 240x240 white-bg mascot with pale cream outer body (#faf5ea, dist ~22 < 32),
@@ -1179,7 +1179,7 @@ class TestLocalUpscaleImage(unittest.TestCase):
 
 
 class TestUnifiedPrintVerification(unittest.TestCase):
-    """Verify v2.0c end-to-end print verification: CIS lockups, mascot eye/line drift, omissions, and PDF proof."""
+    """Verify end-to-end print verification: CIS lockups, mascot eye/line drift, omissions, and CMYK PDF proof."""
 
     def _draw_cis_lockup(self, slash_slanted: bool = True, icon_color: tuple[int, int, int] = (217, 119, 87)):
         img = Image.new("RGB", (400, 400), (255, 255, 255))

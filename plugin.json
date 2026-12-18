@@ -2,10 +2,10 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "raster-to-print",
   "displayName": "Raster to Print",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "category": "design",
   "logo": "assets/logo.svg",
-  "description": "Convert high-resolution raster posters, flyers, and infographics into print-ready outlined SVGs and CMYK PDF/X-1a files with VTracer logo tracing, sharp 90-degree QR codes, FontTools text outlining, full bleed, and crop marks.",
+  "description": "Convert raster posters, logos, illustrations, and photos into print-ready outlined SVGs or lossless high-resolution CMYK PDF/X-1a files with VTracer logo tracing, sharp 90-degree QR codes, FontTools text outlining, local super-resolution, full bleed, crop marks, vector die-cut paths, and end-to-end CIS and CMYK TrimBox fidelity verification.",
   "suggestedPrompts": [
     "Convert my high-resolution poster PNG into a print-ready outlined SVG and CMYK PDF/X-1a.",
     "Convert a raster flyer into an Adobe Illustrator-ready 100% outlined SVG only.",
