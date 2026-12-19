@@ -23,9 +23,10 @@ import verify_print  # noqa: E402
 MM_PER_INCH = 25.4
 _PATH_TOKEN_RE = re.compile(r"[MmLlHhVvCcQqZz]|[-+]?(?:\d*\.\d+|\d+)(?:[eE][-+]?\d+)?")
 _TRACED_G_RE = re.compile(
-    r'<g\b[^>]*\btransform="translate\(([-+]?\d*\.?\d+),\s*([-+]?\d*\.?\d+)\)'
-    r'(?:\s+scale\(([-+]?\d*\.?\d+)\))?"[^>]*>([\s\S]*?)</g>'
+    r'<g\b(?P<attrs>[^>]*\btransform="translate\((?P<tx>[-+]?\d*\.?\d+),\s*(?P<ty>[-+]?\d*\.?\d+)\)'
+    r'(?:\s+scale\((?P<scale>[-+]?\d*\.?\d+)\))?"[^>]*)>(?P<inner>[\s\S]*?)</g>'
 )
+_LAYOUT_CONTAINER_IDS = {"poster-content", "content", "canvas", "page", "artwork", "root"}
 
 
 def _svg_path_bbox(d_str: str) -> tuple[float, float, float, float] | None:
@@ -104,12 +105,28 @@ def _svg_path_bbox(d_str: str) -> tuple[float, float, float, float] | None:
 
 
 def extract_traced_group_boxes(svg: str) -> list[tuple[str, float, float, float, float]]:
-    """Return bounding boxes for every traced <g transform='translate(tx,ty) [scale(s)]'> group."""
+    """Return bounding boxes for leaf traced <g transform='translate(tx,ty) [scale(s)]'> groups."""
+    canvas_area = 0.0
+    vb_m = re.search(r'viewBox="([^"]+)"', svg)
+    if vb_m:
+        parts = [float(v) for v in vb_m.group(1).split()]
+        if len(parts) == 4 and parts[2] > 0 and parts[3] > 0:
+            canvas_area = parts[2] * parts[3]
+
     traced_boxes: list[tuple[str, float, float, float, float]] = []
     for gm in _TRACED_G_RE.finditer(svg):
-        tx, ty = float(gm.group(1)), float(gm.group(2))
-        scale = float(gm.group(3)) if gm.group(3) else 1.0
-        inner = gm.group(4)
+        attrs = gm.group("attrs")
+        inner = gm.group("inner")
+        # Skip outer layout container groups (nested <g>, layer-*, poster-content, etc.)
+        if re.search(r"<g\b", inner):
+            continue
+        id_m = re.search(r'\bid="([^"]+)"', attrs)
+        gid = id_m.group(1).strip().lower() if id_m else ""
+        if gid in _LAYOUT_CONTAINER_IDS:
+            continue
+
+        tx, ty = float(gm.group("tx")), float(gm.group("ty"))
+        scale = float(gm.group("scale")) if gm.group("scale") else 1.0
         bxs: list[tuple[float, float, float, float]] = []
         for pm in re.finditer(r'\bd="([^"]+)"', inner):
             bb = _svg_path_bbox(pm.group(1))
@@ -123,16 +140,14 @@ def extract_traced_group_boxes(svg: str) -> list[tuple[str, float, float, float,
                     )
                 )
         if bxs:
+            gx0 = min(b[0] for b in bxs)
+            gy0 = min(b[1] for b in bxs)
+            gx1 = max(b[2] for b in bxs)
+            gy1 = max(b[3] for b in bxs)
+            if canvas_area > 0 and ((gx1 - gx0) * (gy1 - gy0)) > 0.75 * canvas_area:
+                continue
             scale_lbl = f" scale({scale:.4f})" if scale != 1.0 else ""
-            traced_boxes.append(
-                (
-                    f"translate({tx:.0f},{ty:.0f}){scale_lbl}",
-                    min(b[0] for b in bxs),
-                    min(b[1] for b in bxs),
-                    max(b[2] for b in bxs),
-                    max(b[3] for b in bxs),
-                )
-            )
+            traced_boxes.append((f"translate({tx:.0f},{ty:.0f}){scale_lbl}", gx0, gy0, gx1, gy1))
     return traced_boxes
 
 
@@ -819,15 +834,18 @@ def main() -> None:
     outlined_svg = f"{stem}_print.svg"
     bleed_svg = f"{stem}_print_bleed.svg"
 
-    # 0. Automatically resolve data-include / INCLUDE directives in memory without touching input_svg
+    # 0. Automatically resolve data-include / INCLUDE directives and inline local <image> assets as Data URIs
     with open(args.input_svg, encoding="utf-8") as f:
         raw_svg = f.read()
 
+    base_dir = os.path.abspath(args.base_dir) if args.base_dir else os.path.dirname(os.path.abspath(args.input_svg))
     assembled_svg = raw_svg
     if assemble_svg.has_includes(raw_svg):
-        base_dir = os.path.abspath(args.base_dir) if args.base_dir else os.path.dirname(os.path.abspath(args.input_svg))
-        assembled_svg, frag_count = assemble_svg.assemble_svg_text(raw_svg, base_dir)
+        assembled_svg, frag_count = assemble_svg.assemble_svg_text(raw_svg, base_dir, inline_images=False)
         print(f"[Assemble] Inlined {frag_count} SVG fragment(s) ({len(assembled_svg.encode('utf-8'))} bytes)")
+    if assemble_svg.has_local_images(assembled_svg):
+        assembled_svg, img_count = assemble_svg.inline_local_images(assembled_svg, base_dir)
+        print(f"[Image Embed] Inlined {img_count} local <image> asset(s) as base64 Data URI")
 
     # 1. Check traced-group vs <text> overlaps before outlining
     traced_boxes = extract_traced_group_boxes(assembled_svg)

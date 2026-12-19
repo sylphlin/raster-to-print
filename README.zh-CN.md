@@ -208,8 +208,8 @@ raster-to-print/
 │       ├── SKILL.md             # Agent Skill 规范文件
 │       └── scripts/
 │           ├── inspect_image.py         # 分辨率与渐变体检、视距 DPI 测算、QR 解码与一致比对、2D 切片
-│           ├── trace_region.py          # Flood-Fill/渐变去背、VTracer --out/--id/--sharp/--upscale 与保真度验证
-│           ├── assemble_svg.py          # 本地零 token SVG 片段组装工具 (data-include / INCLUDE)
+│           ├── trace_region.py          # Flood-Fill/渐变去背、VTracer、结构感知 QR 矢量重建 (--mode qr-reconstruct)
+│           ├── assemble_svg.py          # 本地零 token SVG 片段组装工具 + 本地 <image> 自动 Data URI 内嵌
 │           ├── outline_svg_text.py      # 多语系 cmap 回退转曲引擎 (--cjk-variant、--font-dir、.notdef 检查、-o)
 │           ├── finalize_svg.py          # 自动组装、转曲、--preset A0..A5 跨比例延展、出血、审查表与 QR 一致性
 │           ├── upscale_image.py         # 本地零 API 开源超分（ncnn/ONNX Real-ESRGAN、无缝分块、QR 护栏）

@@ -1,6 +1,7 @@
 """Inspect image dimensions, decode QR codes with multi-strategy fallback, and verify QR payload parity."""
 
 import argparse
+import contextlib
 import json
 import math
 import os
@@ -269,7 +270,34 @@ def _decode_single_pass(
                     dtype=np.float32,
                 )
             bbox = _points_to_bbox(pts, offset_x, offset_y, scale, pad, img_w, img_h, fallback_bbox)
-            found.append({"payload": text, "bbox": list(bbox), "method": f"zxing_{method_suffix}"})
+            entry: dict[str, object] = {
+                "payload": text,
+                "bbox": list(bbox),
+                "method": f"zxing_{method_suffix}",
+            }
+            ec_val = getattr(res, "ec_level", "") or ""
+            raw_extra = getattr(res, "extra", None)
+            extra_dict: dict[str, object] = {}
+            if isinstance(raw_extra, dict):
+                extra_dict = raw_extra
+            elif isinstance(raw_extra, str) and raw_extra.strip().startswith("{"):
+                try:
+                    parsed = json.loads(raw_extra)
+                    if isinstance(parsed, dict):
+                        extra_dict = parsed
+                except Exception:
+                    pass
+            if not ec_val and extra_dict.get("ECLevel"):
+                ec_val = str(extra_dict["ECLevel"])
+            if ec_val:
+                entry["ec_level"] = str(ec_val).upper()
+            if extra_dict.get("Version") is not None:
+                with contextlib.suppress(ValueError):
+                    entry["version"] = int(str(extra_dict["Version"]))
+            if extra_dict.get("DataMask") is not None:
+                with contextlib.suppress(TypeError, ValueError):
+                    entry["data_mask"] = int(extra_dict["DataMask"])  # type: ignore[arg-type]
+            found.append(entry)
         if found:
             return found
 
@@ -453,15 +481,19 @@ def _deduplicate_qr_results(items: list[dict[str, object]]) -> list[dict[str, ob
                 break
         if not merged:
             unique.append(item)
-    return [
-        {
+    out: list[dict[str, object]] = []
+    for idx, it in enumerate(unique):
+        rec: dict[str, object] = {
             "index": idx,
             "payload": str(it["payload"]),
             "bbox": [int(v) for v in it["bbox"]],  # type: ignore[index]
             "method": str(it["method"]),
         }
-        for idx, it in enumerate(unique)
-    ]
+        for opt_k in ("ec_level", "version", "data_mask"):
+            if opt_k in it and it[opt_k] is not None:
+                rec[opt_k] = it[opt_k]
+        out.append(rec)
+    return out
 
 
 def parse_qr_region(region_str: str) -> tuple[int, int, int, int]:
@@ -863,7 +895,18 @@ def inspect(
     if qr_list:
         for item in qr_list:
             bx, by, bw, bh = item["bbox"]  # type: ignore[misc]
-            print(f"QR[{item['index']}]: {item['payload']} | bbox=({bx},{by},{bw},{bh}) | method={item['method']}")
+            meta_bits = []
+            if item.get("version") is not None:
+                meta_bits.append(f"V{item['version']}")
+            if item.get("ec_level"):
+                meta_bits.append(f"EC={item['ec_level']}")
+            if item.get("data_mask") is not None:
+                meta_bits.append(f"mask={item['data_mask']}")
+            meta_str = f" | {' '.join(meta_bits)}" if meta_bits else ""
+            print(
+                f"QR[{item['index']}]: {item['payload']} | bbox=({bx},{by},{bw},{bh}){meta_str} | "
+                f"method={item['method']}"
+            )
     else:
         print("QR: none detected")
 

@@ -2,7 +2,7 @@
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "raster-to-print",
   "displayName": "Raster to Print",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "category": "design",
   "logo": "assets/logo.svg",
   "description": "Convert raster posters, logos, illustrations, and photos into print-ready outlined SVGs or lossless high-resolution CMYK PDF/X-1a files with VTracer logo tracing, sharp 90-degree QR codes, FontTools text outlining, local super-resolution, full bleed, crop marks, vector die-cut paths, and end-to-end CIS and CMYK TrimBox fidelity verification.",

@@ -208,8 +208,8 @@ raster-to-print/
 │       ├── SKILL.md             # Agent Skill 仕様書
 │       └── scripts/
 │           ├── inspect_image.py         # 解像度・グラデ判定・視距離 DPI 計算・QR デコード/一致検証・2D 分割
-│           ├── trace_region.py          # Flood-Fill/グラデ除去・VTracer --out/--id/--sharp/--upscale・忠実度検証
-│           ├── assemble_svg.py          # ローカル零トークン SVG 断片アセンブラ (data-include / INCLUDE)
+│           ├── trace_region.py          # Flood-Fill/グラデ除去・VTracer・構造認識 QR ベクター再構築 (--mode qr-reconstruct)
+│           ├── assemble_svg.py          # ローカル零トークン SVG 断片結合 + ローカル <image> 自動 Data URI 埋込
 │           ├── outline_svg_text.py      # 多言語 cmap フォールバック変換 (--cjk-variant、--font-dir、.notdef 検査、-o)
 │           ├── finalize_svg.py          # 自動結合・アウトライン・--preset A0..A5 比率拡張・塗り足し・監査シート・QR 検証
 │           ├── upscale_image.py         # ローカル API 不要超解像 (ncnn/ONNX Real-ESRGAN・シームレス分割・QR ガード)

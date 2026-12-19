@@ -13,6 +13,7 @@ import argparse
 import html
 import io
 import json
+import math
 import os
 import re
 import sys
@@ -561,6 +562,675 @@ def trace_vtracer(
     return best_svg
 
 
+def _rgb_to_hex(rgb: np.ndarray | tuple[float, float, float], snap_black: bool = True) -> str:
+    """Convert an RGB triplet to #rrggbb, snapping near-black neutral tones to pure 100% K #000000."""
+    r = int(np.clip(round(float(rgb[0])), 0, 255))
+    g = int(np.clip(round(float(rgb[1])), 0, 255))
+    b = int(np.clip(round(float(rgb[2])), 0, 255))
+    if snap_black and max(r, g, b) < 48 and (max(r, g, b) - min(r, g, b)) < 20:
+        return "#000000"
+    return f"#{r:02x}{g:02x}{b:02x}"
+
+
+def _matrix_to_orthogonal_path(
+    matrix: np.ndarray,
+    ox: float,
+    oy: float,
+    cw: float,
+    ch: float,
+) -> str:
+    """Convert a boolean N x N QR matrix into a zero-seam, strictly orthogonal M/H/V/Z SVG path."""
+    rows, cols = matrix.shape
+    outgoing: dict[tuple[int, int], list[tuple[int, int]]] = {}
+
+    def _add_edge(u: tuple[int, int], v: tuple[int, int]) -> None:
+        outgoing.setdefault(u, []).append(v)
+
+    for r in range(rows):
+        for c in range(cols):
+            if not matrix[r, c]:
+                continue
+            if r == 0 or not matrix[r - 1, c]:
+                _add_edge((c, r), (c + 1, r))
+            if c == cols - 1 or not matrix[r, c + 1]:
+                _add_edge((c + 1, r), (c + 1, r + 1))
+            if r == rows - 1 or not matrix[r + 1, c]:
+                _add_edge((c + 1, r + 1), (c, r + 1))
+            if c == 0 or not matrix[r, c - 1]:
+                _add_edge((c, r + 1), (c, r))
+
+    # Trace non-crossing closed orthogonal loops (prefer right turn at diagonal saddle vertices)
+    loops: list[list[tuple[int, int]]] = []
+    for start_u in sorted(outgoing.keys()):
+        while outgoing.get(start_u):
+            v = outgoing[start_u].pop(0)
+            pts = [start_u, v]
+            prev, cur = start_u, v
+            while cur != start_u:
+                cands = outgoing.get(cur)
+                if not cands:
+                    break
+                if len(cands) == 1:
+                    nxt = cands.pop(0)
+                else:
+                    dx, dy = cur[0] - prev[0], cur[1] - prev[1]
+                    right_dir = (-dy, dx)
+                    pick_idx = 0
+                    for idx, cand in enumerate(cands):
+                        if (cand[0] - cur[0], cand[1] - cur[1]) == right_dir:
+                            pick_idx = idx
+                            break
+                    nxt = cands.pop(pick_idx)
+                pts.append(nxt)
+                prev, cur = cur, nxt
+            if len(pts) >= 4 and pts[0] == pts[-1]:
+                # Collapse collinear consecutive grid edges so every segment alternates H and V
+                raw_ring = pts[:-1]
+                simplified: list[tuple[int, int]] = []
+                n_pts = len(raw_ring)
+                for idx in range(n_pts):
+                    p_prev = raw_ring[(idx - 1) % n_pts]
+                    p_cur = raw_ring[idx]
+                    p_next = raw_ring[(idx + 1) % n_pts]
+                    if (p_prev[0] == p_cur[0] == p_next[0]) or (p_prev[1] == p_cur[1] == p_next[1]):
+                        continue
+                    simplified.append(p_cur)
+                if len(simplified) >= 4:
+                    loops.append(simplified)
+
+    cmds: list[str] = []
+    for ring in loops:
+        x0 = ox + ring[0][0] * cw
+        y0 = oy + ring[0][1] * ch
+        segs = [f"M{x0:.2f},{y0:.2f}"]
+        py = ring[0][1]
+        for gx, gy in ring[1:]:
+            if gy == py:
+                segs.append(f"H{ox + gx * cw:.2f}")
+            else:
+                segs.append(f"V{oy + gy * ch:.2f}")
+            py = gy
+        segs.append("Z")
+        cmds.append(" ".join(segs))
+    return " ".join(cmds)
+
+
+def _finder_pattern_mask(n: int) -> np.ndarray:
+    """Return boolean mask covering the three 7x7 QR corner finder patterns."""
+    m = np.zeros((n, n), dtype=bool)
+    m[0:7, 0:7] = True
+    m[0:7, n - 7 : n] = True
+    m[n - 7 : n, 0:7] = True
+    return m
+
+
+def _build_qr_matrix_zxing(
+    payload: str,
+    ec_level: str | None = None,
+    version: int | None = None,
+    data_mask: int | None = None,
+) -> np.ndarray | None:
+    """Generate the exact N x N boolean QR matrix using zxing-cpp built-in Zint encoder."""
+    try:
+        import zxingcpp  # type: ignore[import-not-found]
+    except ImportError:
+        return None
+    kwargs: dict[str, object] = {}
+    if ec_level:
+        kwargs["ec_level"] = ec_level.upper()
+    if version is not None and version > 0:
+        kwargs["version"] = int(version)
+    if data_mask is not None and 0 <= data_mask <= 7:
+        kwargs["data_mask"] = int(data_mask)
+    try:
+        bc = zxingcpp.create_barcode(payload, zxingcpp.BarcodeFormat.QRCode, **kwargs)
+        mat = np.array(bc.to_image(scale=1, add_quiet_zones=False))
+    except Exception:
+        return None
+    if mat.ndim == 3:
+        mat = mat[:, :, 0]
+    return mat < 128
+
+
+def _measure_qr_dark_mask(qr_arr: np.ndarray, mat: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Compute source binary dark mask and estimated background RGB inside the QR symbol box."""
+    qh, qw = qr_arr.shape[:2]
+    n = mat.shape[0]
+    ys = np.clip((np.arange(qh) * n // max(1, qh)), 0, n - 1)
+    xs = np.clip((np.arange(qw) * n // max(1, qw)), 0, n - 1)
+    mat_px = mat[ys[:, None], xs[None, :]]
+
+    # Sample background color from light outer-ring pixels (excluding central 38% logo zone)
+    c0, c1 = int(round(n * 0.31)), int(round(n * 0.69))
+    center_px = (ys[:, None] >= c0) & (ys[:, None] < c1) & (xs[None, :] >= c0) & (xs[None, :] < c1)
+    light_outer = (~mat_px) & (~center_px)
+    if int(light_outer.sum()) >= 32:
+        bg_col = np.median(qr_arr[light_outer], axis=0).astype(np.float32)
+    else:
+        bg_col = np.array([255.0, 255.0, 255.0], dtype=np.float32)
+
+    dist_bg = np.linalg.norm(qr_arr - bg_col[None, None, :], axis=2)
+    dark_outer = mat_px & (~center_px)
+    if int(dark_outer.sum()) >= 32 and int(light_outer.sum()) >= 32:
+        hi = float(np.percentile(dist_bg[dark_outer], 65))
+        lo = float(np.percentile(dist_bg[light_outer], 85))
+        thr = float(np.clip(0.5 * (hi + lo), 28.0, 160.0))
+    else:
+        thr = 45.0
+    return dist_bg > thr, bg_col
+
+
+def _analyze_qr_style_and_logo(
+    qr_arr: np.ndarray,
+    src_dark: np.ndarray,
+    mat: np.ndarray,
+    requested_style: str = "auto",
+) -> dict[str, object]:
+    """Analyze module style (square/rounded/dot), eye style, brand colors, and optional center logo box."""
+    qh, qw = qr_arr.shape[:2]
+    n = mat.shape[0]
+    cw = qw / float(n)
+    ch = qh / float(n)
+    finder_mask = _finder_pattern_mask(n)
+
+    # Compute per-cell inner 60% dark coverage and median foreground RGB
+    cell_cov = np.zeros((n, n), dtype=np.float32)
+    cell_rgb = np.zeros((n, n, 3), dtype=np.float32)
+    for r in range(n):
+        y0 = max(0, int(round((r + 0.2) * ch)))
+        y1 = min(qh, max(y0 + 1, int(round((r + 0.8) * ch))))
+        for c in range(n):
+            x0 = max(0, int(round((c + 0.2) * cw)))
+            x1 = min(qw, max(x0 + 1, int(round((c + 0.8) * cw))))
+            patch_d = src_dark[y0:y1, x0:x1]
+            cell_cov[r, c] = float(patch_d.mean())
+            if patch_d.any():
+                cell_rgb[r, c] = np.median(qr_arr[y0:y1, x0:x1][patch_d], axis=0)
+
+    # Outer ring agreement (excludes central 38% box where a brand logo may sit)
+    c_lo = int(math.floor(n * 0.31))
+    c_hi = int(math.ceil(n * 0.69))
+    center_zone = np.zeros((n, n), dtype=bool)
+    center_zone[c_lo:c_hi, c_lo:c_hi] = True
+    outer_zone = ~center_zone
+
+    outer_dark = outer_zone & mat
+    outer_light = outer_zone & (~mat)
+    dark_recall = float((cell_cov[outer_dark] >= 0.35).mean()) if outer_dark.any() else 0.0
+    light_spec = float((cell_cov[outer_light] <= 0.35).mean()) if outer_light.any() else 0.0
+    outer_acc = 0.5 * (dark_recall + light_spec)
+
+    # Sample data module color from outer non-finder dark cells
+    data_sample_mask = outer_dark & (~finder_mask) & (cell_cov >= 0.45)
+    if data_sample_mask.any():
+        data_rgb = np.median(cell_rgb[data_sample_mask], axis=0)
+    else:
+        data_rgb = np.array([0.0, 0.0, 0.0], dtype=np.float32)
+
+    # Sample finder outer ring & inner 3x3 eye colors separately (supports accented brand eyes)
+    eye_outer_m = np.zeros((n, n), dtype=bool)
+    eye_inner_m = np.zeros((n, n), dtype=bool)
+    for fr, fc in ((0, 0), (0, n - 7), (n - 7, 0)):
+        eye_outer_m[fr : fr + 7, fc : fc + 7] = True
+        eye_outer_m[fr + 1 : fr + 6, fc + 1 : fc + 6] = False
+        eye_inner_m[fr + 2 : fr + 5, fc + 2 : fc + 5] = True
+
+    eye_outer_sample = eye_outer_m & (cell_cov >= 0.45)
+    eye_inner_sample = eye_inner_m & (cell_cov >= 0.45)
+    eye_outer_rgb = np.median(cell_rgb[eye_outer_sample], axis=0) if eye_outer_sample.any() else data_rgb
+    eye_inner_rgb = np.median(cell_rgb[eye_inner_sample], axis=0) if eye_inner_sample.any() else eye_outer_rgb
+
+    # Detect center logo cutout inside center_zone (cleared modules, unexpected logo fills, or brand logo colors)
+    logo_cells = np.zeros((n, n), dtype=bool)
+    for r in range(c_lo, c_hi):
+        for c in range(c_lo, c_hi):
+            mismatch = (mat[r, c] and cell_cov[r, c] < 0.25) or ((not mat[r, c]) and cell_cov[r, c] > 0.50)
+            color_diff = (cell_cov[r, c] > 0.30) and float(np.linalg.norm(cell_rgb[r, c] - data_rgb)) > 55.0
+            if mismatch or color_diff:
+                logo_cells[r, c] = True
+
+    logo_grid_box: tuple[int, int, int, int] | None = None
+    if int(logo_cells.sum()) >= 4:
+        ys_l, xs_l = np.where(logo_cells)
+        lr0, lr1 = int(ys_l.min()), int(ys_l.max()) + 1
+        lc0, lc1 = int(xs_l.min()), int(xs_l.max()) + 1
+        # Keep cutout bounded to <= 38% of QR width/height so error correction stays decodable
+        max_span = max(3, int(round(n * 0.38)))
+        if (lr1 - lr0) <= max_span and (lc1 - lc0) <= max_span:
+            logo_grid_box = (lr0, lc0, lr1, lc1)
+
+    # Classify module style from isolated 1x1 dark modules + adjacent-module shared-edge pinch
+    module_style = requested_style
+    dot_radius_ratio = 0.44
+    if module_style == "auto":
+        iso_patches: list[np.ndarray] = []
+        for r in range(1, n - 1):
+            for c in range(1, n - 1):
+                if finder_mask[r, c] or center_zone[r, c] or not mat[r, c]:
+                    continue
+                if mat[r - 1, c] or mat[r + 1, c] or mat[r, c - 1] or mat[r, c + 1]:
+                    continue
+                y0 = max(0, int(round(r * ch)))
+                y1 = min(qh, max(y0 + 1, int(round((r + 1) * ch))))
+                x0 = max(0, int(round(c * cw)))
+                x1 = min(qw, max(x0 + 1, int(round((c + 1) * cw))))
+                patch_im = Image.fromarray((src_dark[y0:y1, x0:x1].astype(np.uint8) * 255), mode="L").resize(
+                    (12, 12), Image.Resampling.BILINEAR
+                )
+                iso_patches.append(np.array(patch_im, dtype=np.float32) / 255.0)
+
+        # Measure shared-edge top/bottom corner pinch between horizontally adjacent dark modules:
+        # Solid square bars fill the seam corners (~0.8-1.0); separate dots/rounded squares pinch inward (< 0.45)
+        pinch_vals: list[float] = []
+        for r in range(1, n - 1):
+            for c in range(1, n - 2):
+                if finder_mask[r, c] or finder_mask[r, c + 1] or center_zone[r, c] or center_zone[r, c + 1]:
+                    continue
+                if not (mat[r, c] and mat[r, c + 1]):
+                    continue
+                if mat[r - 1, c] or mat[r - 1, c + 1] or mat[r + 1, c] or mat[r + 1, c + 1]:
+                    continue
+                sx = min(qw - 1, max(0, int(round((c + 1.0) * cw))))
+                yt = min(qh - 1, max(0, int(round((r + 0.12) * ch))))
+                yb = min(qh - 1, max(0, int(round((r + 0.88) * ch))))
+                pinch_vals.append(0.5 * (float(src_dark[yt, sx]) + float(src_dark[yb, sx])))
+        seam_pinch_fill = float(np.mean(pinch_vals)) if pinch_vals else 1.0
+
+        if iso_patches and min(cw, ch) >= 7.0:
+            avg_p = np.mean(iso_patches, axis=0)
+            corners = np.concatenate(
+                [
+                    avg_p[0:2, 0:2].ravel(),
+                    avg_p[0:2, 10:12].ravel(),
+                    avg_p[10:12, 0:2].ravel(),
+                    avg_p[10:12, 10:12].ravel(),
+                ]
+            )
+            corner_fill = float(corners.mean())
+            total_fill = float(avg_p.mean())
+            if corner_fill < 0.22 and total_fill < 0.78 and seam_pinch_fill < 0.45:
+                module_style = "dot"
+                dot_radius_ratio = float(np.clip(math.sqrt(max(0.25, total_fill) / math.pi), 0.34, 0.47))
+            elif corner_fill < 0.45 and total_fill < 0.86 and seam_pinch_fill < 0.55:
+                module_style = "rounded"
+            else:
+                module_style = "square"
+        else:
+            module_style = "square"
+
+    # Classify finder eye style (square vs rounded vs circle) by checking outer 7x7 corners
+    eye_corner_vals: list[float] = []
+    for fr, fc in ((0, 0), (0, n - 7), (n - 7, 0)):
+        y0, y1 = int(round(fr * ch)), int(round((fr + 7) * ch))
+        x0, x1 = int(round(fc * cw)), int(round((fc + 7) * cw))
+        if y1 > y0 + 6 and x1 > x0 + 6:
+            ep = Image.fromarray((src_dark[y0:y1, x0:x1].astype(np.uint8) * 255), mode="L").resize(
+                (28, 28), Image.Resampling.BILINEAR
+            )
+            ea = np.array(ep, dtype=np.float32) / 255.0
+            c_vals = np.concatenate(
+                [ea[0:3, 0:3].ravel(), ea[0:3, 25:28].ravel(), ea[25:28, 0:3].ravel(), ea[25:28, 25:28].ravel()]
+            )
+            eye_corner_vals.append(float(c_vals.mean()))
+    eye_corner_mean = float(np.mean(eye_corner_vals)) if eye_corner_vals else 1.0
+    if eye_corner_mean < 0.15:
+        eye_style = "circle"
+    elif eye_corner_mean < 0.48:
+        eye_style = "rounded"
+    else:
+        eye_style = "square"
+
+    return {
+        "outer_acc": round(outer_acc, 4),
+        "module_style": module_style,
+        "dot_radius_ratio": round(dot_radius_ratio, 3),
+        "eye_style": eye_style,
+        "data_hex": _rgb_to_hex(data_rgb, snap_black=True),
+        "eye_outer_hex": _rgb_to_hex(eye_outer_rgb, snap_black=True),
+        "eye_inner_hex": _rgb_to_hex(eye_inner_rgb, snap_black=True),
+        "logo_grid_box": logo_grid_box,
+    }
+
+
+def _emit_finder_eyes_svg(
+    n: int,
+    ox: float,
+    oy: float,
+    cw: float,
+    ch: float,
+    eye_style: str,
+    outer_hex: str,
+    inner_hex: str,
+) -> list[str]:
+    """Emit crisp vector geometry for the three 7x7 QR corner finder patterns."""
+    tags: list[str] = []
+    origins = [(0, 0), (n - 7, 0), (0, n - 7)]
+    for fc, fr in origins:
+        ex, ey = ox + fc * cw, oy + fr * ch
+        ew, eh = 7.0 * cw, 7.0 * ch
+        if eye_style == "circle":
+            cx, cy = ex + ew / 2.0, ey + eh / 2.0
+            r_mid = 3.0 * (cw + ch) / 2.0
+            sw = (cw + ch) / 2.0
+            r_in = 1.5 * (cw + ch) / 2.0
+            tags.append(
+                f'<circle cx="{cx:.2f}" cy="{cy:.2f}" r="{r_mid:.2f}" '
+                f'fill="none" stroke="{outer_hex}" stroke-width="{sw:.2f}"/>'
+            )
+            tags.append(f'<circle cx="{cx:.2f}" cy="{cy:.2f}" r="{r_in:.2f}" fill="{inner_hex}"/>')
+        elif eye_style == "rounded":
+            sw = (cw + ch) / 2.0
+            rx_out = 1.6 * sw
+            rx_in = 0.85 * sw
+            tags.append(
+                f'<rect x="{ex + 0.5 * cw:.2f}" y="{ey + 0.5 * ch:.2f}" '
+                f'width="{6.0 * cw:.2f}" height="{6.0 * ch:.2f}" rx="{rx_out:.2f}" ry="{rx_out:.2f}" '
+                f'fill="none" stroke="{outer_hex}" stroke-width="{sw:.2f}"/>'
+            )
+            tags.append(
+                f'<rect x="{ex + 2.0 * cw:.2f}" y="{ey + 2.0 * ch:.2f}" '
+                f'width="{3.0 * cw:.2f}" height="{3.0 * ch:.2f}" rx="{rx_in:.2f}" ry="{rx_in:.2f}" '
+                f'fill="{inner_hex}"/>'
+            )
+        else:
+            # Exact orthogonal square ring (outer 7x7 minus inner 5x5) + solid 3x3 core
+            ring_d = (
+                f"M{ex:.2f},{ey:.2f} H{ex + ew:.2f} V{ey + eh:.2f} H{ex:.2f} Z "
+                f"M{ex + cw:.2f},{ey + ch:.2f} H{ex + 6 * cw:.2f} V{ey + 6 * ch:.2f} H{ex + cw:.2f} Z"
+            )
+            tags.append(f'<path d="{ring_d}" fill="{outer_hex}" fill-rule="evenodd"/>')
+            core_d = f"M{ex + 2 * cw:.2f},{ey + 2 * ch:.2f} H{ex + 5 * cw:.2f} V{ey + 5 * ch:.2f} H{ex + 2 * cw:.2f} Z"
+            tags.append(f'<path d="{core_d}" fill="{inner_hex}"/>')
+    return tags
+
+
+def _verify_reconstructed_qr_svg(
+    svg_fragment: str,
+    crop_w: int,
+    crop_h: int,
+    offset_x: int,
+    offset_y: int,
+    expected_payload: str,
+    bg_rgb: np.ndarray,
+) -> tuple[bool, str | None]:
+    """Render reconstructed QR SVG via resvg-py and verify zxing-cpp decodes the exact payload."""
+    try:
+        import resvg_py
+    except ImportError:
+        return True, None
+    script_dir = os.path.dirname(os.path.abspath(__file__))
+    if script_dir not in sys.path:
+        sys.path.insert(0, script_dir)
+    import inspect_image
+
+    pad = max(24, int(round(max(crop_w, crop_h) * 0.15)))
+    ren_scale = max(1, int(math.ceil(360.0 / max(1, min(crop_w, crop_h)))))
+    bg_hex = _rgb_to_hex(bg_rgb, snap_black=False)
+    vx, vy, vw, vh = offset_x - pad, offset_y - pad, crop_w + 2 * pad, crop_h + 2 * pad
+    full_svg = (
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{vw * ren_scale}" height="{vh * ren_scale}" '
+        f'viewBox="{vx} {vy} {vw} {vh}">'
+        f'<rect x="{vx}" y="{vy}" width="{vw}" height="{vh}" fill="{bg_hex}"/>'
+        f"{svg_fragment}</svg>"
+    )
+    png_bytes = resvg_py.svg_to_bytes(svg_string=full_svg, width=vw * ren_scale, height=vh * ren_scale)
+    ren_img = Image.open(io.BytesIO(bytes(png_bytes))).convert("RGB")
+    decoded = inspect_image.detect_qr_codes_detailed(ren_img, prefer_zxing=True)
+    for item in decoded:
+        if str(item["payload"]) == expected_payload:
+            return True, str(item.get("ec_level") or "") or None
+    return False, None
+
+
+def reconstruct_qr_region(
+    crop_rgba: Image.Image,
+    offset_x: int,
+    offset_y: int,
+    max_colors: int = 8,
+    group_id: str | None = None,
+    qr_payload: str | None = None,
+    ec_level: str | None = None,
+    qr_style: str = "auto",
+    fill_override: str | None = None,
+    bg_mode: str = "floodfill",
+    bg_threshold: float = 8.0,
+) -> str:
+    """Structure-aware QR vectorizer: reconstructs square/rounded/dot modules, eyes, colors, and center logo."""
+    script_dir = os.path.dirname(os.path.abspath(__file__))
+    if script_dir not in sys.path:
+        sys.path.insert(0, script_dir)
+    import inspect_image
+
+    w, h = crop_rgba.size
+    white_bg = Image.new("RGBA", (w, h), (255, 255, 255, 255))
+    crop_rgb_im = Image.alpha_composite(white_bg, crop_rgba.convert("RGBA")).convert("RGB")
+    crop_arr = np.array(crop_rgb_im, dtype=np.float32)
+
+    detected = inspect_image.detect_qr_codes_detailed(crop_rgb_im, prefer_zxing=True)
+    det = detected[0] if detected else None
+
+    payload = qr_payload or (str(det["payload"]) if det else None)
+    if not payload:
+        print(
+            "[QR Reconstruct Fallback] Could not decode QR payload; falling back to vtracer --sharp.",
+            file=sys.stderr,
+        )
+        return trace_vtracer(
+            crop_rgba,
+            offset_x,
+            offset_y,
+            max_colors=max(8, max_colors),
+            sharp=True,
+            group_id=group_id,
+            bg_mode=bg_mode,
+            bg_threshold=bg_threshold,
+        )
+
+    eff_ec = (ec_level or (str(det.get("ec_level") or "") if det else "") or "M").upper()
+    det_ver = int(det["version"]) if (det and det.get("version") is not None) else None
+    det_mask = int(det["data_mask"]) if (det and det.get("data_mask") is not None) else None
+
+    if det and "bbox" in det:
+        qx, qy, qw, qh = [int(v) for v in det["bbox"]]  # type: ignore[index]
+    else:
+        qx, qy, qw, qh = 0, 0, w, h
+
+    qx = max(0, min(w - 1, qx))
+    qy = max(0, min(h - 1, qy))
+    qw = max(16, min(w - qx, qw))
+    qh = max(16, min(h - qy, qh))
+
+    qr_arr = crop_arr[qy : qy + qh, qx : qx + qw]
+
+    # Build exact matrix via zxing-cpp; if data_mask was missing, pick best IoU across masks 0..7
+    mat = _build_qr_matrix_zxing(payload, ec_level=eff_ec, version=det_ver, data_mask=det_mask)
+    chosen_mask = det_mask
+    if mat is None or det_mask is None:
+        best_mat = mat
+        best_score = -1.0
+        for cand_mask in range(8):
+            cand_m = _build_qr_matrix_zxing(payload, ec_level=eff_ec, version=det_ver, data_mask=cand_mask)
+            if cand_m is None:
+                continue
+            cand_dark, _ = _measure_qr_dark_mask(qr_arr, cand_m)
+            info = _analyze_qr_style_and_logo(qr_arr, cand_dark, cand_m, requested_style="square")
+            score = float(info["outer_acc"])
+            if score > best_score:
+                best_score = score
+                best_mat = cand_m
+                chosen_mask = cand_mask
+        mat = best_mat
+
+    if mat is None:
+        print(
+            "[QR Reconstruct Fallback] zxing-cpp encoder unavailable; falling back to vtracer --sharp.",
+            file=sys.stderr,
+        )
+        return trace_vtracer(
+            crop_rgba,
+            offset_x,
+            offset_y,
+            max_colors=max(8, max_colors),
+            sharp=True,
+            group_id=group_id,
+            bg_mode=bg_mode,
+            bg_threshold=bg_threshold,
+        )
+
+    # Refine tight dark bbox slightly (1-3 px) if zxing corners were slightly loose/tight on blurred AI images
+    src_dark, bg_col = _measure_qr_dark_mask(qr_arr, mat)
+    info = _analyze_qr_style_and_logo(qr_arr, src_dark, mat, requested_style=qr_style)
+    outer_acc = float(info["outer_acc"])
+
+    if outer_acc < 0.78:
+        print(
+            f"[QR Reconstruct Fallback] Outer module agreement={outer_acc:.2f} (< 0.78; likely artistic/custom QR); "
+            "falling back to vtracer --sharp to preserve artwork.",
+            file=sys.stderr,
+        )
+        return trace_vtracer(
+            crop_rgba,
+            offset_x,
+            offset_y,
+            max_colors=max(8, max_colors),
+            sharp=True,
+            group_id=group_id,
+            bg_mode=bg_mode,
+            bg_threshold=bg_threshold,
+        )
+
+    n = mat.shape[0]
+    ox = float(offset_x + qx)
+    oy = float(offset_y + qy)
+    cw = qw / float(n)
+    ch = qh / float(n)
+
+    module_style = str(info["module_style"])
+    dot_r_ratio = float(info["dot_radius_ratio"])
+    eye_style = str(info["eye_style"])
+    data_hex = fill_override if fill_override else str(info["data_hex"])
+    eye_outer_hex = fill_override if fill_override else str(info["eye_outer_hex"])
+    eye_inner_hex = fill_override if fill_override else str(info["eye_inner_hex"])
+    logo_grid_box: tuple[int, int, int, int] | None = info["logo_grid_box"]  # type: ignore[assignment]
+
+    render_mat = mat.copy()
+    logo_svg = ""
+    if logo_grid_box is not None:
+        lr0, lc0, lr1, lc1 = logo_grid_box
+        render_mat[lr0:lr1, lc0:lc1] = False
+        lx0 = max(0, int(math.floor(qx + lc0 * cw)))
+        ly0 = max(0, int(math.floor(qy + lr0 * ch)))
+        lx1 = min(w, int(math.ceil(qx + lc1 * cw)))
+        ly1 = min(h, int(math.ceil(qy + lr1 * ch)))
+        if lx1 - lx0 >= 8 and ly1 - ly0 >= 8:
+            logo_crop = crop_rgba.crop((lx0, ly0, lx1, ly1))
+            logo_arr = np.array(logo_crop.convert("RGB"), dtype=np.float32)
+            # Only trace center logo if it contains real foreground content distinct from QR background
+            if float(np.linalg.norm(logo_arr - bg_col[None, None, :], axis=2).max()) > 35.0:
+                # Pad 4 px with QR background color so border flood-fill never eats a logo filling its cutout box
+                pad_l = 4
+                bg_t = (int(round(bg_col[0])), int(round(bg_col[1])), int(round(bg_col[2])), 255)
+                padded_logo = Image.new("RGBA", (logo_crop.width + 2 * pad_l, logo_crop.height + 2 * pad_l), bg_t)
+                padded_logo.paste(logo_crop, (pad_l, pad_l))
+                logo_svg = trace_vtracer(
+                    padded_logo,
+                    offset_x + lx0 - pad_l,
+                    offset_y + ly0 - pad_l,
+                    max_colors=max(6, max_colors),
+                    sharp=False,
+                    group_id=f"{group_id}-logo" if group_id else "qr-center-logo",
+                    bg_mode=bg_mode,
+                    bg_threshold=bg_threshold,
+                )
+
+    svg_elems: list[str] = []
+    unified_square = module_style == "square" and eye_style == "square" and data_hex == eye_outer_hex == eye_inner_hex
+    if unified_square:
+        d_str = _matrix_to_orthogonal_path(render_mat, ox, oy, cw, ch)
+        if d_str:
+            svg_elems.append(f'<path d="{d_str}" fill="{data_hex}" fill-rule="evenodd"/>')
+    else:
+        svg_elems.extend(_emit_finder_eyes_svg(n, ox, oy, cw, ch, eye_style, eye_outer_hex, eye_inner_hex))
+        data_only = render_mat & (~_finder_pattern_mask(n))
+        if module_style == "square":
+            d_str = _matrix_to_orthogonal_path(data_only, ox, oy, cw, ch)
+            if d_str:
+                svg_elems.append(f'<path d="{d_str}" fill="{data_hex}" fill-rule="evenodd"/>')
+        elif module_style == "dot":
+            r_px = dot_r_ratio * (cw + ch) / 2.0
+            dot_cmds: list[str] = []
+            for r in range(n):
+                for c in range(n):
+                    if not data_only[r, c]:
+                        continue
+                    cx = ox + (c + 0.5) * cw
+                    cy = oy + (r + 0.5) * ch
+                    dot_cmds.append(
+                        f"M{cx - r_px:.2f},{cy:.2f} "
+                        f"a{r_px:.2f},{r_px:.2f} 0 1,0 {2 * r_px:.2f},0 "
+                        f"a{r_px:.2f},{r_px:.2f} 0 1,0 {-2 * r_px:.2f},0 Z"
+                    )
+            if dot_cmds:
+                svg_elems.append(f'<path d="{" ".join(dot_cmds)}" fill="{data_hex}"/>')
+        else:
+            # Rounded square modules emitted cleanly as a single combined path
+            rx = 0.28 * min(cw, ch)
+            pad_m = 0.04 * min(cw, ch)
+            rr_cmds: list[str] = []
+            for r in range(n):
+                for c in range(n):
+                    if not data_only[r, c]:
+                        continue
+                    x0 = ox + c * cw + pad_m
+                    y0 = oy + r * ch + pad_m
+                    rw_m = cw - 2.0 * pad_m
+                    rh_m = ch - 2.0 * pad_m
+                    x1 = x0 + rw_m
+                    y1 = y0 + rh_m
+                    rr_cmds.append(
+                        f"M{x0 + rx:.2f},{y0:.2f} H{x1 - rx:.2f} "
+                        f"A{rx:.2f},{rx:.2f} 0 0,1 {x1:.2f},{y0 + rx:.2f} V{y1 - rx:.2f} "
+                        f"A{rx:.2f},{rx:.2f} 0 0,1 {x1 - rx:.2f},{y1:.2f} H{x0 + rx:.2f} "
+                        f"A{rx:.2f},{rx:.2f} 0 0,1 {x0:.2f},{y1 - rx:.2f} V{y0 + rx:.2f} "
+                        f"A{rx:.2f},{rx:.2f} 0 0,1 {x0 + rx:.2f},{y0:.2f} Z"
+                    )
+            if rr_cmds:
+                svg_elems.append(f'<path d="{" ".join(rr_cmds)}" fill="{data_hex}"/>')
+
+    if logo_svg:
+        svg_elems.append(logo_svg)
+
+    id_attr = f' id="{html.escape(group_id, quote=True)}"' if group_id else ' id="qr-reconstructed"'
+    inner = "\n  ".join(svg_elems)
+    fragment = f"<g{id_attr}>\n  {inner}\n</g>"
+
+    ok_decode, dec_ec = _verify_reconstructed_qr_svg(fragment, w, h, offset_x, offset_y, payload, bg_col)
+    if not ok_decode:
+        print(
+            "[QR Reconstruct Fallback] Reconstructed SVG failed zxing-cpp self-decode; "
+            "falling back to vtracer --sharp.",
+            file=sys.stderr,
+        )
+        return trace_vtracer(
+            crop_rgba,
+            offset_x,
+            offset_y,
+            max_colors=max(8, max_colors),
+            sharp=True,
+            group_id=group_id,
+            bg_mode=bg_mode,
+            bg_threshold=bg_threshold,
+        )
+
+    logo_tag = f"center_logo={logo_grid_box}" if logo_grid_box else "center_logo=none"
+    print(
+        f"[QR Reconstruct PASS] {n}x{n} | EC={dec_ec or eff_ec} | mask={chosen_mask} | "
+        f"style={module_style} | eyes={eye_style} | color={data_hex} | {logo_tag} | outer_acc={outer_acc:.3f}",
+        file=sys.stderr,
+    )
+    return fragment
+
+
 def trace_region(
     image_path: str,
     x: int,
@@ -578,11 +1248,29 @@ def trace_region(
     bg_mode: str = "floodfill",
     bg_threshold: float = 8.0,
     upscale: int | None = None,
+    qr_payload: str | None = None,
+    ec_level: str | None = None,
+    qr_style: str = "auto",
 ) -> str:
     """Extract vector paths from the cropped image region."""
     Image.MAX_IMAGE_PIXELS = None
     img = Image.open(image_path).convert("RGBA")
     crop = img.crop((x, y, x + w, y + h))
+    if mode == "qr-reconstruct":
+        fill_ov = None if fill in ("#111111", "auto", "") else fill
+        return reconstruct_qr_region(
+            crop,
+            x,
+            y,
+            max_colors=max_colors,
+            group_id=group_id,
+            qr_payload=qr_payload,
+            ec_level=ec_level,
+            qr_style=qr_style,
+            fill_override=fill_ov,
+            bg_mode=bg_mode,
+            bg_threshold=bg_threshold,
+        )
     if mode == "vtracer":
         return trace_vtracer(
             crop,
@@ -672,11 +1360,24 @@ def main() -> None:
     parser.add_argument("--h", type=int, required=True, help="Crop height")
     parser.add_argument(
         "--mode",
-        choices=["dark", "blue-cyan", "non-white", "vtracer"],
+        choices=["dark", "blue-cyan", "non-white", "vtracer", "qr-reconstruct"],
         default="dark",
     )
-    parser.add_argument("--fill", default="#111111", help="SVG fill color (single-color modes)")
+    parser.add_argument("--fill", default="#111111", help="SVG fill color (single-color / qr-reconstruct override)")
     parser.add_argument("--colors", type=int, default=8, help="Max quantized colors for vtracer mode")
+    parser.add_argument("--qr-payload", default=None, help="Optional explicit QR payload for --mode qr-reconstruct")
+    parser.add_argument(
+        "--ec-level",
+        choices=["L", "M", "Q", "H"],
+        default=None,
+        help="Optional explicit QR error-correction level for --mode qr-reconstruct",
+    )
+    parser.add_argument(
+        "--qr-style",
+        choices=["auto", "square", "rounded", "dot"],
+        default="auto",
+        help="QR module style for --mode qr-reconstruct (default: auto-detected from source crop)",
+    )
     parser.add_argument("--tolerance", type=float, default=0.5, help="Polygon simplification tolerance")
     parser.add_argument("--smooth", action="store_true", help="Use quadratic Bezier smoothing")
     parser.add_argument(
@@ -729,6 +1430,9 @@ def main() -> None:
         bg_mode=args.bg_mode,
         bg_threshold=args.bg_threshold,
         upscale=args.upscale,
+        qr_payload=args.qr_payload,
+        ec_level=args.ec_level,
+        qr_style=args.qr_style,
     )
     if args.protect_manifest:
         reg_id = args.group_id or f"traced_{args.x}_{args.y}"

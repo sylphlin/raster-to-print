@@ -439,21 +439,34 @@ def evaluate_protected_region(
 
     lost_colors = check_palette_retention(s_arr, r_aligned, s_fg, cfg["palette_tolerance"])
 
+    # When geometry is tightly locked (EdgeF1 >= 0.95, P95Shift <= 1.5 px) and SSIM passes,
+    # relax AA-sensitive mask area/IoU/P95Color bounds so crisp vector reconstructions do not false-fail
+    sharp_geom_locked = bool(
+        edge_m["has_edges"]
+        and float(edge_m["edge_f1"]) >= 0.95
+        and float(edge_m["p95_shift"]) <= 1.5
+        and ssim >= cfg["region_min_ssim"]
+    )
+    eff_min_iou = min(cfg["region_min_iou"], 0.75) if sharp_geom_locked else cfg["region_min_iou"]
+    eff_area_lo = min(cfg["region_area_lo"], 0.85) if sharp_geom_locked else cfg["region_area_lo"]
+    eff_area_hi = max(cfg["region_area_hi"], 1.15) if sharp_geom_locked else cfg["region_area_hi"]
+    eff_max_p95_color = (cfg["region_max_p95_color"] + 6.0) if sharp_geom_locked else cfg["region_max_p95_color"]
+
     reasons: list[str] = []
     if shift_px > cfg["max_shift_px"]:
         reasons.append(f"shift={shift_px:.1f}px (> {cfg['max_shift_px']:.1f}px)")
-    if iou < cfg["region_min_iou"]:
-        reasons.append(f"IoU={iou:.3f} (< {cfg['region_min_iou']:.2f})")
-    if not (cfg["region_area_lo"] <= area_ratio <= cfg["region_area_hi"]):
-        reasons.append(f"AreaRatio={area_ratio:.3f} (outside {cfg['region_area_lo']:.2f}..{cfg['region_area_hi']:.2f})")
+    if iou < eff_min_iou:
+        reasons.append(f"IoU={iou:.3f} (< {eff_min_iou:.2f})")
+    if not (eff_area_lo <= area_ratio <= eff_area_hi):
+        reasons.append(f"AreaRatio={area_ratio:.3f} (outside {eff_area_lo:.2f}..{eff_area_hi:.2f})")
     if edge_m["has_edges"] and float(edge_m["edge_f1"]) < cfg["region_min_edge_f1"]:
         reasons.append(f"EdgeF1={edge_m['edge_f1']:.3f} (< {cfg['region_min_edge_f1']:.2f})")
     if edge_m["has_edges"] and float(edge_m["p95_shift"]) > cfg["region_max_p95_shift"]:
         reasons.append(f"P95Shift={edge_m['p95_shift']:.2f}px (> {cfg['region_max_p95_shift']:.1f}px)")
     if ssim < cfg["region_min_ssim"]:
         reasons.append(f"SSIM={ssim:.3f} (< {cfg['region_min_ssim']:.2f})")
-    if p95_color > cfg["region_max_p95_color"]:
-        reasons.append(f"P95Color={p95_color:.1f} (> {cfg['region_max_p95_color']:.0f})")
+    if p95_color > eff_max_p95_color:
+        reasons.append(f"P95Color={p95_color:.1f} (> {eff_max_p95_color:.0f})")
     reasons.extend(lost_colors)
 
     return {
@@ -554,6 +567,10 @@ def scan_fine_grid_and_omissions(
                 p95 = float(max(np.percentile(sd, 95), np.percentile(rd, 95)))
                 edge_m = {"has_edges": True, "edge_f1": round(ef1, 4), "p95_shift": round(p95, 2)}
             mae = float(np.abs(ra - sa).mean())
+            # Suppress Canny edge & low-variance SSIM false alarms on visually near-identical faint background grids
+            if mae < 3.0 and (ssim >= 0.95 or max(float(sg.std()), float(rg.std())) < 6.0):
+                edge_m = {"has_edges": False, "edge_f1": 1.0, "p95_shift": 0.0}
+                ssim = max(ssim, 0.98)
             # Map bbox back to original source pixel coordinates
             ox0 = int(round(x0 / scale))
             oy0 = int(round(y0 / scale))

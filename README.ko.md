@@ -208,8 +208,8 @@ raster-to-print/
 │       ├── SKILL.md             # Agent Skill 명세서
 │       └── scripts/
 │           ├── inspect_image.py         # 해상도·그라데이션 판별, 시청 거리 DPI 계산, QR 디코딩/일치 검증 및 2D 분할
-│           ├── trace_region.py          # Flood-Fill/그라데이션 제거, VTracer --out/--id/--sharp/--upscale 및 충실도 검증
-│           ├── assemble_svg.py          # 로컬 제로 토큰 SVG 조각 조립 도구 (data-include / INCLUDE)
+│           ├── trace_region.py          # Flood-Fill/그라데이션 제거, VTracer, 구조 인식 QR 벡터 재구성 (--mode qr-reconstruct)
+│           ├── assemble_svg.py          # 로컬 제로 토큰 SVG 조각 조립 + 로컬 <image> 자동 Data URI 인라인
 │           ├── outline_svg_text.py      # 다국어 cmap 폴백 아웃라인 엔진 (--cjk-variant, --font-dir, .notdef 검사, -o)
 │           ├── finalize_svg.py          # 자동 조립, 아웃라인, --preset A0..A5 비율 확장, 도련, 감사 시트 및 QR 검증
 │           ├── upscale_image.py         # 로컬 무API 초해상도 (ncnn/ONNX Real-ESRGAN, 심리스 타일링, QR 가드레일)

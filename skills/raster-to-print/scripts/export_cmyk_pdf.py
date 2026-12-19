@@ -1261,10 +1261,25 @@ def main() -> None:
                 scale_factor=scale_factor,
             )
         else:
-            for warn in check_svg_transparency(args.input_file):
+            import assemble_svg
+
+            svg_for_pdf = args.input_file
+            with open(args.input_file, encoding="utf-8") as sf:
+                raw_svg_text = sf.read()
+            if assemble_svg.has_local_images(raw_svg_text):
+                inlined_svg_text, img_cnt = assemble_svg.inline_local_images(
+                    raw_svg_text, os.path.dirname(os.path.abspath(args.input_file))
+                )
+                svg_for_pdf = os.path.join(tmp_dir, "inlined_input.svg")
+                with open(svg_for_pdf, "w", encoding="utf-8") as out_sf:
+                    out_sf.write(inlined_svg_text)
+                print(
+                    f"[Image Embed] Inlined {img_cnt} local <image> asset(s) into temp SVG for Chromium PDF rendering"
+                )
+            for warn in check_svg_transparency(svg_for_pdf):
                 print(f"[Transparency WARN] {warn}", file=sys.stderr)
-            w_mm, h_mm = parse_svg_mm(args.input_file)
-            svg_to_rgb_pdf(args.input_file, rgb_pdf, w_mm, h_mm)
+            w_mm, h_mm = parse_svg_mm(svg_for_pdf)
+            svg_to_rgb_pdf(svg_for_pdf, rgb_pdf, w_mm, h_mm)
 
         subprocess.run(build_gs_command(gs, safe_icc, rgb_pdf, final_output), check=True)
         finalize_cmyk_pdf(

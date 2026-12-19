@@ -208,8 +208,8 @@ raster-to-print/
 │       ├── SKILL.md             # Agent Skill specification
 │       └── scripts/
 │           ├── inspect_image.py         # Resolution/surface triage, viewing-distance DPI, QR decode/parity & 2D tiling
-│           ├── trace_region.py          # Flood-fill/gradient removal, VTracer --out/--id/--sharp/--upscale & fidelity gate
-│           ├── assemble_svg.py          # Zero-token local SVG fragment assembler (data-include / INCLUDE)
+│           ├── trace_region.py          # Flood-fill/gradient removal, VTracer, structure-aware QR vectorizer (--mode qr-reconstruct)
+│           ├── assemble_svg.py          # Zero-token local SVG fragment assembler + automatic local <image> Data URI inliner
 │           ├── outline_svg_text.py      # Multi-script cmap fallback outliner (--cjk-variant, --font-dir, .notdef gate, -o)
 │           ├── finalize_svg.py          # Auto-assemble, outline, --preset A0..A5 aspect fit, bleed, audit sheet & QR parity
 │           ├── upscale_image.py         # Local zero-API super-resolution (ncnn/ONNX Real-ESRGAN, tiled, QR guardrail)

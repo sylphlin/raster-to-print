@@ -4,6 +4,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -1668,6 +1669,173 @@ class TestPrepressHardeningAndMultiscript(unittest.TestCase):
             )
             self.assertTrue(bool(res_contain["passed"]), f"Contain-aligned verify should pass: {res_contain['issues']}")
             self.assertEqual(res_contain["aspect_fit"], "contain")
+
+    def test_qr_reconstruct_noisy_square_orthogonal_zero_bevels(self) -> None:
+        if inspect_image._get_zxing() is None:
+            self.skipTest("zxing-cpp not installed")
+        import zxingcpp  # type: ignore[import-not-found]
+
+        payload = "https://github.com/sylphlin/raster-to-print"
+        bc = zxingcpp.create_barcode(payload, zxingcpp.BarcodeFormat.QRCode, ec_level="H", version=5, data_mask=6)
+        raw_mat = np.array(bc.to_image(scale=1, add_quiet_zones=False))
+        # Simulate an AI-generated 192x192 QR (5.19 px non-integer module width) with AA blur & mild noise
+        qr_im = Image.fromarray(raw_mat, mode="L").convert("RGB").resize((192, 192), Image.Resampling.BILINEAR)
+        qr_im = qr_im.filter(ImageFilter.GaussianBlur(radius=0.7))
+        poster = Image.new("RGB", (300, 300), (248, 250, 252))
+        poster.paste(qr_im, (54, 54))
+
+        det = inspect_image.detect_qr_codes_detailed(poster, prefer_zxing=True)
+        self.assertEqual(len(det), 1)
+        self.assertEqual(det[0]["payload"], payload)
+        self.assertEqual(det[0].get("ec_level"), "H")
+        self.assertEqual(det[0].get("version"), 5)
+        self.assertEqual(det[0].get("data_mask"), 6)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            p_path = os.path.join(tmp, "ai_qr.png")
+            poster.save(p_path)
+            err_buf = io.StringIO()
+            with contextlib.redirect_stderr(err_buf):
+                frag = trace_region.trace_region(
+                    p_path, 34, 34, 232, 232, mode="qr-reconstruct", fill="#111111", tolerance=0.1, smooth=False
+                )
+            self.assertIn("[QR Reconstruct PASS]", err_buf.getvalue())
+            self.assertIn("style=square", err_buf.getvalue())
+            self.assertIn('fill="#000000"', frag)
+            self.assertIn('fill-rule="evenodd"', frag)
+            # Strictly orthogonal M/H/V/Z path — zero diagonal L bevel segments
+            d_match = re.search(r'\bd="([^"]+)"', frag)
+            self.assertIsNotNone(d_match)
+            d_str = d_match.group(1)  # type: ignore[union-attr]
+            self.assertIn("H", d_str)
+            self.assertIn("V", d_str)
+            self.assertNotIn("L", d_str)
+
+    def test_qr_reconstruct_styled_dots_brand_color_and_center_logo(self) -> None:
+        if inspect_image._get_zxing() is None:
+            self.skipTest("zxing-cpp not installed")
+        import zxingcpp  # type: ignore[import-not-found]
+
+        payload = "https://example.com/branded-qr-v122"
+        bc = zxingcpp.create_barcode(payload, zxingcpp.BarcodeFormat.QRCode, ec_level="H")
+        mat = np.array(bc.to_image(scale=1, add_quiet_zones=False)) < 128
+        n = mat.shape[0]
+        cell = 10
+        pad = 30
+        size = n * cell + 2 * pad
+        finder = trace_region._finder_pattern_mask(n)
+
+        # 1. Brand-blue (#1e40af) circular-dot QR code
+        dot_im = Image.new("RGB", (size, size), (255, 255, 255))
+        d_dot = ImageDraw.Draw(dot_im)
+        brand_blue = (30, 64, 175)
+        for r in range(n):
+            for c in range(n):
+                if not mat[r, c]:
+                    continue
+                x0, y0 = pad + c * cell, pad + r * cell
+                if finder[r, c]:
+                    d_dot.rectangle((x0, y0, x0 + cell - 1, y0 + cell - 1), fill=brand_blue)
+                else:
+                    d_dot.ellipse((x0 + 1, y0 + 1, x0 + cell - 2, y0 + cell - 2), fill=brand_blue)
+
+        err_dot = io.StringIO()
+        with contextlib.redirect_stderr(err_dot):
+            frag_dot = trace_region.reconstruct_qr_region(dot_im.convert("RGBA"), 0, 0, group_id="blue-dot-qr")
+        self.assertIn("[QR Reconstruct PASS]", err_dot.getvalue())
+        self.assertIn("style=dot", err_dot.getvalue())
+        self.assertIn("#1e40af", frag_dot.lower())
+        self.assertIn("a", frag_dot)  # circular arc path commands
+
+        # 2. Branded square QR with white backing pad + terracotta center brand logo
+        logo_im = Image.new("RGB", (size, size), (255, 255, 255))
+        d_logo = ImageDraw.Draw(logo_im)
+        for r in range(n):
+            for c in range(n):
+                if not mat[r, c]:
+                    continue
+                x0, y0 = pad + c * cell, pad + r * cell
+                d_logo.rectangle((x0, y0, x0 + cell - 1, y0 + cell - 1), fill=(0, 0, 0))
+        mid = size // 2
+        d_logo.rectangle((mid - 38, mid - 38, mid + 38, mid + 38), fill=(255, 255, 255))
+        d_logo.ellipse((mid - 26, mid - 26, mid + 26, mid + 26), fill=(217, 119, 87))
+
+        err_logo = io.StringIO()
+        with contextlib.redirect_stderr(err_logo):
+            frag_logo = trace_region.reconstruct_qr_region(logo_im.convert("RGBA"), 0, 0, group_id="branded-qr")
+        self.assertIn("[QR Reconstruct PASS]", err_logo.getvalue())
+        self.assertNotIn("center_logo=none", err_logo.getvalue())
+        self.assertIn("branded-qr-logo", frag_logo)
+        # Surrounding QR modules stay crisp black #000000 while center terracotta logo is preserved
+        self.assertIn('fill="#000000"', frag_logo)
+
+    def test_local_image_auto_data_uri_inlining_and_missing_file_fail(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            img_dir = os.path.join(tmp, "assets")
+            os.makedirs(img_dir, exist_ok=True)
+            hero_png = os.path.join(img_dir, "hero_opaque.png")
+            Image.new("RGB", (64, 48), (40, 120, 200)).save(hero_png)
+
+            raw_svg = os.path.join(tmp, "track_c_raw.svg")
+            with open(raw_svg, "w", encoding="utf-8") as f:
+                f.write(
+                    '<svg xmlns="http://www.w3.org/2000/svg" width="50mm" height="50mm" viewBox="0 0 200 200">\n'
+                    '  <rect x="0" y="0" width="200" height="200" fill="#0f172a"/>\n'
+                    '  <image href="assets/hero_opaque.png" x="20" y="20" width="64" height="48"/>\n'
+                    f'  <image href="{hero_png}" x="100" y="100" width="64" height="48"/>\n'
+                    "</svg>\n"
+                )
+
+            fin_out = io.StringIO()
+            with mock.patch.object(sys, "argv", ["finalize_svg.py", raw_svg]), contextlib.redirect_stdout(fin_out):
+                finalize_svg.main()
+            self.assertIn("[Image Embed] Inlined 2 local <image> asset(s)", fin_out.getvalue())
+
+            bleed_svg = os.path.join(tmp, "track_c_print_bleed.svg")
+            with open(bleed_svg, encoding="utf-8") as f:
+                bleed_text = f.read()
+            self.assertFalse(assemble_svg.has_local_images(bleed_text))
+            self.assertEqual(bleed_text.count("data:image/png;base64,"), 2)
+
+            # Missing referenced local image MUST fail loudly
+            broken_svg = (
+                '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">'
+                '<image href="assets/missing_hero.png" x="0" y="0" width="50" height="50"/></svg>'
+            )
+            with self.assertRaises(SystemExit) as ctx:
+                assemble_svg.inline_local_images(broken_svg, tmp)
+            self.assertIn("[Image Embed FAIL]", str(ctx.exception))
+
+    def test_container_group_excluded_and_low_contrast_grid_calibration(self) -> None:
+        # 1. Outer layout containers must NOT be reported as traced groups
+        svg = (
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000">'
+            '<g id="poster-content" transform="translate(0,70.4)">'
+            '<g id="layer-bg" transform="translate(0,0)"><path d="M0,0 L1000,0 L1000,1000 L0,1000 Z"/></g>'
+            '<g id="brand-icon" transform="translate(80,90)"><path d="M0,0 L40,0 L40,40 L0,40 Z"/></g>'
+            "</g></svg>"
+        )
+        boxes = finalize_svg.extract_traced_group_boxes(svg)
+        self.assertEqual(len(boxes), 1)
+        self.assertEqual(boxes[0][0], "translate(80,90)")
+
+        # 2. Visually near-identical low-contrast dark grid around artwork avoids P95Shift/SSIM false alarms
+        bg_src = Image.new("RGB", (320, 320), (15, 23, 42))
+        d_s = ImageDraw.Draw(bg_src)
+        for g in range(0, 320, 32):
+            d_s.line((g, 0, g, 320), fill=(26, 38, 62), width=1)
+            d_s.line((0, g, 320, g), fill=(26, 38, 62), width=1)
+        d_s.rounded_rectangle((90, 90, 230, 230), radius=12, fill=(217, 119, 87))
+
+        bg_ren = Image.new("RGB", (320, 320), (15, 23, 42))
+        d_r = ImageDraw.Draw(bg_ren)
+        for g in range(2, 320, 32):  # 2 px subtle grid offset, visually near-identical (MAE ~ 1.0)
+            d_r.line((g, 0, g, 320), fill=(24, 36, 58), width=1)
+            d_r.line((0, g, 320, g), fill=(24, 36, 58), width=1)
+        d_r.rounded_rectangle((90, 90, 230, 230), radius=12, fill=(217, 119, 87))
+
+        res_grid = verify_print.verify_rendered_pair(bg_src, bg_ren, profile="svg", check_qr=False)
+        self.assertTrue(bool(res_grid["passed"]), f"Low-contrast grid should not false-fail: {res_grid['issues']}")
 
 
 if __name__ == "__main__":
